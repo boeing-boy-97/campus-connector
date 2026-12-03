@@ -1,19 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FormEvent, ReactNode, SVGProps } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import type { ReactNode, SVGProps } from 'react';
 import {
   browserLocalPersistence,
   browserSessionPersistence,
-  getRedirectResult,
   setPersistence,
-  signInWithCustomToken,
   signInWithPopup,
-  signInWithRedirect,
-  signOut,
   GoogleAuthProvider,
 } from 'firebase/auth';
-import { httpsCallable } from 'firebase/functions';
-import { auth, functions } from '../services/firebase';
-import { OtpInput } from './OtpInput';
+import { auth } from '../services/firebase';
 import { LegalModal } from './LegalModal';
 import { BrandMark, BrandWordmark, GoogleMark } from './BrandMark';
 import { formatErrorMessage } from '../utils/errors';
@@ -21,77 +15,7 @@ import { clearSignedOutFlag } from '../utils/authGuard';
 import { LEGAL_VERSION } from '../utils/terms';
 import type { LegalDocId } from '../utils/terms';
 
-const OTP_LENGTH = 6;
-const LEGAL_VERSION_SENT = LEGAL_VERSION;
-
-// Module-level so an error raised during the Google flow can survive the
-// unmount/remount of AuthScreen. When the Google popup signs the user in,
-// App.tsx's onAuthStateChanged immediately swaps AuthScreen for the app shell;
-// if the backend then rejects the login we sign the user back out and re-mount
-// AuthScreen — this store lets that new mount show the reason.
-let pendingAuthError: string | null = null;
-
-type Step = 'method' | 'email' | 'otp';
 type Mode = 'signin' | 'signup';
-type AuthMethod = 'google' | 'email';
-
-/* ── Payload contracts for the auth Cloud Functions (asia-south1) ─────────── */
-
-interface SendOtpResponse {
-  success: boolean;
-  data: {
-    message?: string;
-    otp_sent?: boolean;
-    masked_email?: string;
-    college_name?: string;
-    college_short_name?: string;
-    expires_in_minutes?: number;
-  };
-}
-
-interface VerifyOtpResponse {
-  success: boolean;
-  data: {
-    custom_token: string;
-    uid?: string;
-    has_profile?: boolean;
-    college_name?: string;
-    is_new_user?: boolean;
-  };
-}
-
-interface GoogleLinkResponse {
-  success: boolean;
-  data: {
-    uid?: string;
-    college_name?: string;
-    has_profile?: boolean;
-  };
-}
-
-/* ── Small helpers ───────────────────────────────────────────────────────── */
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
-function maskEmail(email: string): string {
-  const [local, domain] = email.split('@');
-  if (!domain) return email;
-  const maskedLocal = local.length > 2 ? `${local[0]}***${local[local.length - 1]}` : `${local[0]}***`;
-  return `${maskedLocal}@${domain}`;
-}
-
-function collegeFromDomain(email: string): string {
-  const domain = email.split('@')[1];
-  if (!domain) return 'your college';
-  return domain
-    .split('.')[0]
-    .replace(/^student$/i, 'your college')
-    .toUpperCase();
-}
-
-function domainOf(email: string): string {
-  return email.split('@')[1]?.toLowerCase() ?? '';
-}
 
 function readRememberMe(): boolean {
   try {
@@ -125,22 +49,6 @@ function Icon({ size = 20, children, ...rest }: IconProps & { children: ReactNod
   );
 }
 
-const MailIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
-    <path d="m3.5 7 7.6 5.1a2 2 0 0 0 2.2 0L21 7" />
-  </Icon>
-);
-const ArrowLeftIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M19 12H5M11 18l-6-6 6-6" />
-  </Icon>
-);
-const ArrowRightIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M5 12h14M13 6l6 6-6 6" />
-  </Icon>
-);
 const LockIcon = (p: IconProps) => (
   <Icon {...p}>
     <rect x="4.5" y="10.5" width="15" height="10" rx="2.5" />
@@ -179,210 +87,32 @@ const AlertIcon = (p: IconProps) => (
     <path d="M12 7.5V13M12 16.4v.1" />
   </Icon>
 );
-const ClockIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <circle cx="12" cy="12" r="9" />
-    <path d="M12 7.5V12l3 1.8" />
-  </Icon>
-);
-
-/* ── Shared bits ─────────────────────────────────────────────────────────── */
-
-function FieldError({ id, children }: { id: string; children: ReactNode }) {
-  return (
-    <p className="bp-field-error" id={id} role="alert">
-      <AlertIcon size={14} />
-      <span>{children}</span>
-    </p>
-  );
-}
 
 interface AuthScreenProps {
-  /** Browser field detected at import time — used to pick the best Google flow. */
   initialIsSafari?: boolean;
 }
 
-export function AuthScreen({ initialIsSafari = false }: AuthScreenProps) {
-  const [step, setStep] = useState<Step>('method');
+export function AuthScreen(_props: AuthScreenProps) {
   const [mode, setMode] = useState<Mode>('signin');
-  const [busy, setBusy] = useState<false | AuthMethod>(false);
-  const [error, setError] = useState(() => {
-    const pending = pendingAuthError;
-    pendingAuthError = null;
-    return pending ?? '';
-  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
-  // Email / OTP flow state
-  const [email, setEmail] = useState('');
-  const [otp, setOtp] = useState('');
-  const [emailTouched, setEmailTouched] = useState(false);
-  const [collegeName, setCollegeName] = useState('');
-  const [maskedEmail, setMaskedEmail] = useState('');
-  const [resendTimer, setResendTimer] = useState(0);
-  const [verifying, setVerifying] = useState(false);
-
-  // Consent & session preferences
   const [consent, setConsent] = useState(false);
   const [keepSignedIn, setKeepSignedIn] = useState(readRememberMe);
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
 
-  const emailRef = useRef<HTMLInputElement>(null);
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
-  const isSafari = initialIsSafari;
 
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-
-  /* ── Escape hatches ─────────────────────────────────────────────────────── */
-
-  // Countdown for the "resend code" control.
-  useEffect(() => {
-    if (resendTimer <= 0) return;
-    const id = setInterval(() => setResendTimer((s) => (s > 0 ? s - 1 : 0)), 1000);
-    return () => clearInterval(id);
-  }, [resendTimer]);
-
-  // Close a modal only while the user is allowed to leave (never mid-request).
   const closeLegal = useCallback(() => setLegalDoc(null), []);
-
-  // Google redirect flows (Safari-safe fallback) come back here.
-  useEffect(() => {
-    let cancelled = false;
-    getRedirectResult(auth)
-      .then(async (result) => {
-        if (!result || cancelled) return;
-        const idToken = await result.user.getIdToken();
-        const linkFn = httpsCallable<{ id_token: string }, GoogleLinkResponse>(functions, 'loginWithGoogle');
-        await linkFn({ id_token: idToken });
-        clearSignedOutFlag();
-        await result.user.getIdToken(true);
-      })
-      .catch(async (e: unknown) => {
-        if (cancelled) return;
-        const code = (e as { code?: string })?.code;
-        // Nothing was started (some browsers don't support the flow at all).
-        if (code === 'auth/operation-not-supported-in-this-environment') return;
-
-        const message = formatErrorMessage(e);
-        setError(message);
-        if (auth.currentUser) {
-          pendingAuthError = message;
-          await signOut(auth).catch(() => {});
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // If the user starts typing, clear stale errors.
-  useEffect(() => {
-    if (step === 'email') emailRef.current?.focus();
-  }, [step]);
-
-  /* ── Email OTP flow ────────────────────────────────────────────────────── */
-
-  const requestOtp = useCallback(async (targetEmail: string): Promise<boolean> => {
-    setBusy('email');
-    setError('');
-    try {
-      const sendOtpFn = httpsCallable<
-        { email: string; consent_given: boolean; consent_version: string },
-        SendOtpResponse
-      >(functions, 'sendOtp');
-
-      const result = await sendOtpFn({
-        email: targetEmail.trim().toLowerCase(),
-        consent_given: true,
-        consent_version: LEGAL_VERSION_SENT,
-      });
-
-      const data = result.data.data;
-
-      if (!data.otp_sent) {
-        const domain = domainOf(targetEmail);
-        setError(
-          `We couldn't find an approved college for ${domain ? `“${domain}”` : 'that email'}. Use your official college email, or ask your college to register with Campus Connect.`,
-        );
-        return false;
-      }
-
-      if (data.college_name) setCollegeName(data.college_name);
-      setMaskedEmail(data.masked_email ?? maskEmail(targetEmail));
-      setStep('otp');
-      setOtp('');
-      setResendTimer(30);
-      return true;
-    } catch (e) {
-      setError(formatErrorMessage(e));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
-  const handleEmailSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setEmailTouched(true);
-    if (mode === 'signup' && !consent) return; // Consent gate (button is disabled too).
-    const trimmed = email.trim().toLowerCase();
-    if (!EMAIL_PATTERN.test(trimmed)) {
-      emailRef.current?.focus();
-      return;
-    }
-    await requestOtp(trimmed);
-  };
-
-  const handleVerifyOtp = useCallback(
-    async (otpToVerify: string) => {
-      if (otpToVerify.length !== OTP_LENGTH || verifying || busyRef.current) return;
-      setVerifying(true);
-      setBusy('email');
-      setError('');
-      try {
-        await setPersistence(auth, keepSignedIn ? browserLocalPersistence : browserSessionPersistence);
-        try {
-          localStorage.setItem('cc:remember-me', keepSignedIn ? 'true' : 'false');
-        } catch {
-          /* ignore */
-        }
-
-        const verifyOtpFn = httpsCallable<{ email: string; otp: string }, VerifyOtpResponse>(functions, 'verifyOtp');
-        const result = await verifyOtpFn({ email: email.trim().toLowerCase(), otp: otpToVerify });
-
-        clearSignedOutFlag();
-        // onAuthStateChanged in App.tsx swaps this screen for the app shell.
-        await signInWithCustomToken(auth, result.data.data.custom_token);
-      } catch (e) {
-        setError(formatErrorMessage(e));
-        setOtp('');
-        setBusy(false);
-        setVerifying(false);
-      }
-    },
-    [email, keepSignedIn, verifying],
-  );
-
-  const handleResend = async () => {
-    if (resendTimer > 0 || busy) return;
-    setOtp('');
-    await requestOtp(email);
-  };
-
-  /* ── Google flow ───────────────────────────────────────────────────────── */
-
-  const finishGoogleLink = useCallback(async (user: { getIdToken(force?: boolean): Promise<string> }) => {
-    const idToken = await user.getIdToken();
-    const linkFn = httpsCallable<{ id_token: string }, GoogleLinkResponse>(functions, 'loginWithGoogle');
-    await linkFn({ id_token: idToken });
-    clearSignedOutFlag();
-    // Force-refresh so the custom claims set by the backend land on this client.
-    await user.getIdToken(true);
-  }, []);
 
   const handleGoogleSignIn = async () => {
     if (busy) return;
-    setBusy('google');
+    if (mode === 'signup' && !consent) {
+      setError('Please agree to the Terms of Service and Privacy Policy to continue.');
+      return;
+    }
+
+    setBusy(true);
     setError('');
 
     try {
@@ -398,78 +128,18 @@ export function AuthScreen({ initialIsSafari = false }: AuthScreenProps) {
       provider.addScope('profile');
       provider.setCustomParameters({ prompt: 'select_account' });
 
-      // Popups are blocked or silently swallowed in some in-app browsers and on
-      // Safari/iOS; a top-level redirect is the reliable path there.
-      if (isSafari) {
-        await signInWithRedirect(auth, provider);
-        return;
-      }
-
-      const result = await signInWithPopup(auth, provider);
-      await finishGoogleLink(result.user);
+      clearSignedOutFlag();
+      await signInWithPopup(auth, provider);
     } catch (e: unknown) {
       const code = (e as { code?: string })?.code;
-
-      // Fall back to a redirect when the popup cannot be used at all.
-      // (Some browsers report a blocked/aborted popup as a generic internal error.)
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        code === 'auth/web-storage-unsupported' ||
-        code === 'auth/internal-error'
-      ) {
-        try {
-          const provider = new GoogleAuthProvider();
-          provider.addScope('email');
-          provider.addScope('profile');
-          await signInWithRedirect(auth, provider);
-          return;
-        } catch (redirectError) {
-          setError(formatErrorMessage(redirectError));
-          return;
-        }
-      }
-
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setError(''); // Intentional dismissal — not an error.
+        setError('');
         return;
       }
-
-      const message = formatErrorMessage(e);
-
-      // If sign-in created a Firebase user but the backend link failed, sign out
-      // so the user is never left half-authenticated with no Campus Connect
-      // account. The message survives the remount via pendingAuthError.
-      if (auth.currentUser) {
-        pendingAuthError = message;
-        await signOut(auth).catch(() => {});
-      }
-      setError(message);
+      setError(formatErrorMessage(e));
     } finally {
       setBusy(false);
     }
-  };
-
-  /* ── Navigation ────────────────────────────────────────────────────────── */
-
-  const goToEmail = (nextMode: Mode) => {
-    setMode(nextMode);
-    setError('');
-    setEmailTouched(false);
-    setStep('email');
-  };
-
-  const goBack = () => {
-    if (busy) return;
-    setStep('method');
-    // The control that had focus is about to unmount — land on the heading.
-    requestAnimationFrame(() => stepHeadingRef.current?.focus());
-    setOtp('');
-    setError('');
-    setCollegeName('');
-    setMaskedEmail('');
-    setEmailTouched(false);
-    setResendTimer(0);
   };
 
   const switchMode = (nextMode: Mode) => {
@@ -477,16 +147,6 @@ export function AuthScreen({ initialIsSafari = false }: AuthScreenProps) {
     setConsent(false);
     setError('');
   };
-
-  /* ── Derived UI state ──────────────────────────────────────────────────── */
-
-  const emailValid = EMAIL_PATTERN.test(email.trim());
-  const showEmailError = emailTouched && !emailValid && email.trim().length > 0;
-  const googleBusy = busy === 'google';
-  const emailBusy = busy === 'email';
-  const locked = busy !== false;
-
-  /* ── Render ────────────────────────────────────────────────────────────── */
 
   return (
     <main className="bp-auth">
@@ -528,8 +188,8 @@ export function AuthScreen({ initialIsSafari = false }: AuthScreenProps) {
               <li>
                 <span className="bp-value-icon"><ShieldIcon size={17} /></span>
                 <div>
-                  <strong>Institutional email, not a form</strong>
-                  <span>Every account is tied to a verified college domain.</span>
+                  <strong>Firebase-verified identity</strong>
+                  <span>Every account is authenticated with Google Sign-In.</span>
                 </div>
               </li>
               <li>
@@ -549,268 +209,78 @@ export function AuthScreen({ initialIsSafari = false }: AuthScreenProps) {
 
         {/* ── Auth card ───────────────────────────────────────────────── */}
         <section className="bp-card" aria-labelledby="bp-card-title">
-          {/* Compact brand for narrow screens */}
           <div className="bp-card-brand">
             <BrandMark />
             <BrandWordmark />
           </div>
 
           <div className="bp-card-body">
-            <p className="bp-sr-only" aria-live="polite">
-            {step === 'method'
-              ? mode === 'signin'
-                ? 'Sign in'
-                : 'Create account'
-              : step === 'email'
-                ? 'Enter your college email'
-                : 'Enter the verification code sent to your email'}
-          </p>
-
-          <div className="bp-head">
-              <span className={`bp-chip bp-chip-${mode}`}>{mode === 'signin' ? 'SIGN IN' : 'CREATE ACCOUNT'}</span>
-              {step !== 'method' && (
-                <button type="button" className="bp-back" onClick={goBack} disabled={locked}>
-                  <ArrowLeftIcon size={16} />
-                  Back
-                </button>
-              )}
+            <div className="bp-head">
+              <span className={`bp-chip bp-chip-${mode}`}>
+                {mode === 'signin' ? 'SIGN IN' : 'CREATE ACCOUNT'}
+              </span>
             </div>
 
-            {/* STEP 1 — choose a sign-in method */}
-            {step === 'method' && (
-              <div className="bp-step" key={`method-${mode}`}>
-                <h2 id="bp-card-title" ref={stepHeadingRef} tabIndex={-1}>
-                  {mode === 'signin' ? 'Welcome back' : 'Create your account'}
-                </h2>
-                <p className="bp-sub">
-                  {mode === 'signin'
-                    ? 'Sign in with your official college credentials.'
-                    : 'Join with your college email — it takes about a minute.'}
-                </p>
+            <div className="bp-step" key={`method-${mode}`}>
+              <h2 id="bp-card-title" ref={stepHeadingRef} tabIndex={-1}>
+                {mode === 'signin' ? 'Welcome back' : 'Create your account'}
+              </h2>
+              <p className="bp-sub">
+                {mode === 'signin'
+                  ? 'Sign in with your Google account to access your campus network.'
+                  : 'Join Campus Connect with your Google account — it takes about a minute.'}
+              </p>
 
-                <button
-                  type="button"
-                  className="bp-google"
-                  onClick={handleGoogleSignIn}
-                  disabled={locked}
-                  aria-busy={googleBusy}
-                >
-                  {googleBusy ? <span className="button-spinner bp-spinner-dark" /> : <GoogleMark />}
-                  <span>{googleBusy ? 'Opening Google…' : 'Continue with Google'}</span>
-                </button>
+              <button
+                type="button"
+                className="bp-google"
+                onClick={handleGoogleSignIn}
+                disabled={busy || (mode === 'signup' && !consent)}
+                aria-busy={busy}
+                aria-describedby={mode === 'signup' && !consent ? 'bp-consent-hint' : undefined}
+              >
+                {busy ? <span className="button-spinner bp-spinner-dark" /> : <GoogleMark />}
+                <span>{busy ? 'Opening Google…' : 'Continue with Google'}</span>
+              </button>
 
-                <div className="bp-divider">
-                  <span>or use your college email</span>
-                </div>
+              {mode === 'signup' && (
+                <ConsentRow
+                  consent={consent}
+                  onToggle={() => setConsent((c) => !c)}
+                  onOpenLegal={setLegalDoc}
+                  disabled={busy}
+                  hintId="bp-consent-hint"
+                />
+              )}
 
-                <button
-                  type="button"
-                  className="bp-email-cta"
-                  onClick={() => goToEmail(mode)}
-                  disabled={locked}
-                >
-                  <MailIcon size={19} />
-                  <span>Continue with college email</span>
-                  <ArrowRightIcon size={17} className="bp-cta-arrow" />
-                </button>
-
-                {/* Single confirmed rule that actually applies to this product */}
-                <p className="bp-rule">
-                  <CapIcon size={16} />
-                  <span>
-                    Only approved college domains can join.{' '}
-                    {mode === 'signin' ? 'New here?' : 'Already have an account?'}{' '}
-                    <button
-                      type="button"
-                      className="bp-rule-link"
-                      onClick={() => switchMode(mode === 'signin' ? 'signup' : 'signin')}
-                    >
-                      {mode === 'signin' ? 'Create an account' : 'Sign in'}
-                    </button>
-                  </span>
-                </p>
-              </div>
-            )}
-
-            {/* STEP 2 — college email */}
-            {step === 'email' && (
-              <div className="bp-step" key="email">
-                <h2 id="bp-card-title">{mode === 'signin' ? 'Sign in with email' : 'Join with your college email'}</h2>
-                <p className="bp-sub">
-                  Enter the email your college gave you — we&rsquo;ll send a 6-digit code to prove it&rsquo;s yours.
-                </p>
-
-                <form onSubmit={handleEmailSubmit} noValidate>
-                  <div className={`bp-field ${showEmailError ? 'has-error' : ''}`}>
-                    <label htmlFor="bp-email">College email address</label>
-                    <div className="bp-input-wrap">
-                      <MailIcon size={18} className="bp-input-icon" />
-                      <input
-                        id="bp-email"
-                        ref={emailRef}
-                        type="email"
-                        inputMode="email"
-                        autoComplete="email"
-                        autoCapitalize="none"
-                        spellCheck={false}
-                        placeholder="you@yourcollege.edu"
-                        value={email}
-                        onChange={(e) => {
-                          setEmail(e.target.value.replace(/\s/g, ''));
-                          if (error) setError('');
-                        }}
-                        onBlur={() => setEmailTouched(true)}
-                        disabled={emailBusy}
-                        aria-invalid={showEmailError}
-                        aria-describedby={showEmailError ? 'bp-email-error' : 'bp-email-hint'}
-                        required
-                      />
-                    </div>
-                    {showEmailError ? (
-                      <FieldError id="bp-email-error">Enter a valid email address, like you@college.edu.</FieldError>
-                    ) : (
-                      <p className="bp-hint" id="bp-email-hint">
-                        {emailValid ? (
-                          <span className="bp-hint-academy">
-                            <CapIcon size={14} />
-                            <span>
-                              Looks like a <strong>{collegeFromDomain(email)}</strong> address — we&rsquo;ll confirm
-                              your college on the next step.
-                            </span>
-                          </span>
-                        ) : (
-                          'We only accept emails from registered colleges.'
-                        )}
-                      </p>
-                    )}
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="bp-primary"
-                    disabled={emailBusy || !email.trim() || (mode === 'signup' && !consent)}
-                    aria-describedby={mode === 'signup' && !consent ? 'bp-consent-hint' : undefined}
-                  >
-                    {emailBusy ? (
-                      <>
-                        <span className="button-spinner" /> Sending code…
-                      </>
-                    ) : (
-                      <>
-                        Send verification code <ArrowRightIcon size={17} />
-                      </>
-                    )}
-                  </button>
-                </form>
-
-                {mode === 'signup' && (
-                  <ConsentRow
-                    consent={consent}
-                    onToggle={() => setConsent((c) => !c)}
-                    onOpenLegal={setLegalDoc}
-                    disabled={emailBusy}
-                    hintId="bp-consent-hint"
-                  />
-                )}
-              </div>
-            )}
-
-            {/* STEP 3 — OTP */}
-            {step === 'otp' && (
-              <div className="bp-step" key="otp">
-                <div className="bp-otp-top">
-                  <span className="bp-flow-icon">
-                    <MailIcon size={22} />
-                  </span>
+              <p className="bp-rule">
+                <CapIcon size={16} />
+                <span>
+                  {mode === 'signin' ? 'New here?' : 'Already have an account?'}{' '}
                   <button
                     type="button"
-                    className="bp-change-email"
-                    onClick={() => {
-                      if (locked) return;
-                      setStep('email');
-                      setOtp('');
-                      setError('');
-                    }}
-                    disabled={locked}
+                    className="bp-rule-link"
+                    onClick={() => switchMode(mode === 'signin' ? 'signup' : 'signin')}
                   >
-                    Change email
+                    {mode === 'signin' ? 'Create an account' : 'Sign in'}
                   </button>
-                </div>
-
-                <h2 id="bp-card-title">Check your email</h2>
-                <p className="bp-sub">
-                  We sent a 6-digit code to <strong className="bp-email-strong">{maskedEmail || maskEmail(email)}</strong>
-                </p>
-                {collegeName && (
-                  <p className="bp-college">
-                    <CapIcon size={14} /> {collegeName}
-                  </p>
-                )}
-
-                <div className="bp-field">
-                  <label id="bp-otp-label">Enter your code</label>
-                  <OtpInput
-                    value={otp}
-                    onChange={(next) => {
-                      setOtp(next);
-                      if (error) setError('');
-                    }}
-                    onComplete={handleVerifyOtp}
-                    disabled={emailBusy}
-                    length={OTP_LENGTH}
-                  />
-                  <p className="bp-hint bp-hint-row">
-                    <ClockIcon size={13} /> Codes expire after 5 minutes.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  className="bp-primary"
-                  onClick={() => handleVerifyOtp(otp)}
-                  disabled={emailBusy || otp.length !== OTP_LENGTH}
-                >
-                  {emailBusy ? (
-                    <>
-                      <span className="button-spinner" /> Verifying…
-                    </>
-                  ) : (
-                    <>
-                      Verify &amp; continue <ArrowRightIcon size={17} />
-                    </>
-                  )}
-                </button>
-
-                <div className="bp-resend">
-                  {resendTimer > 0 ? (
-                    <p className="bp-resend-timer" aria-live="polite">
-                      Didn&rsquo;t get it? You can request a new code in <strong>{resendTimer}s</strong>
-                    </p>
-                  ) : (
-                    <button type="button" className="bp-resend-btn" onClick={handleResend} disabled={locked}>
-                      Didn&rsquo;t get it? Send a new code
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Session preference — shown wherever the user is about to sign in */}
-            {step !== 'otp' && (
-              <label className="bp-check bp-check-session">
-                <input
-                  type="checkbox"
-                  checked={keepSignedIn}
-                  onChange={(e) => setKeepSignedIn(e.target.checked)}
-                  disabled={locked}
-                />
-                <span className="bp-check-box" aria-hidden="true"><CheckIcon size={12} /></span>
-                <span>
-                  Keep me signed in on this device
-                  <small>Uncheck on shared or lab computers.</small>
                 </span>
-              </label>
-            )}
+              </p>
+            </div>
+
+            <label className="bp-check bp-check-session">
+              <input
+                type="checkbox"
+                checked={keepSignedIn}
+                onChange={(e) => setKeepSignedIn(e.target.checked)}
+                disabled={busy}
+              />
+              <span className="bp-check-box" aria-hidden="true"><CheckIcon size={12} /></span>
+              <span>
+                Keep me signed in on this device
+                <small>Uncheck on shared or lab computers.</small>
+              </span>
+            </label>
 
             {error && (
               <div className="bp-alert" role="alert">
@@ -824,7 +294,7 @@ export function AuthScreen({ initialIsSafari = false }: AuthScreenProps) {
             <p className="bp-foot-note">
               <LockIcon size={14} />
               <span>
-                Your email is used only to verify your college and is never shown to other students.
+                Your email is kept private and is never shown to other students.
               </span>
             </p>
             <span className="bp-foot-badge">

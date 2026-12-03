@@ -3,16 +3,16 @@ import {
   collection,
   query,
   where,
-  orderBy,
   onSnapshot,
-  limit,
-  startAfter,
   doc,
   getDoc,
+  serverTimestamp,
+  updateDoc,
+  writeBatch,
   Timestamp,
 } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
-import { db, functions } from '../services/firebase';
+import { db } from '../services/firebase';
+import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { Avatar } from './Avatar';
 import type { StudentProfile } from './Verification';
 
@@ -20,6 +20,7 @@ export interface Message {
   id: string;
   match_id: string;
   sender_id: string;
+  participants?: string[];
   text?: string;
   media_url?: string;
   media_type?: string;
@@ -34,146 +35,149 @@ interface ChatViewProps {
   onBack: () => void;
 }
 
-const MESSAGES_PER_PAGE = 50;
-
 export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [participants, setParticipants] = useState<string[]>([]);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [otherUser, setOtherUser] = useState<StudentProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Fetch other user profile
   useEffect(() => {
     const fetchOtherUser = async () => {
       try {
-        const matchSnap = await getDoc(doc(db, 'matches', matchId));
+        let matchSnap;
+        try {
+          matchSnap = await getDoc(doc(db, 'matches', matchId));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `matches/${matchId}`);
+        }
         if (!matchSnap.exists()) return;
         const matchData = matchSnap.data();
-        const otherId =
-          matchData.student_a_id === currentUserId
-            ? matchData.student_b_id
-            : matchData.student_a_id;
-        const studentSnap = await getDoc(doc(db, 'students', otherId));
-        if (studentSnap.exists()) {
-          setOtherUser({ id: studentSnap.id, ...studentSnap.data() } as StudentProfile);
+        const aId = String(matchData.student_a_id || '');
+        const bId = String(matchData.student_b_id || '');
+        if (aId && bId) {
+          setParticipants([aId, bId]);
+        }
+        const otherId = aId === currentUserId ? bId : aId;
+        if (!otherId) return;
+        try {
+          const studentSnap = await getDoc(doc(db, 'students', otherId));
+          if (studentSnap.exists()) {
+            setOtherUser({ ...(studentSnap.data() as Omit<StudentProfile, 'id'>), id: studentSnap.id });
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `students/${otherId}`);
         }
       } catch (e) {
         console.error('Failed to load other user:', e);
       }
     };
-    fetchOtherUser();
+    void fetchOtherUser();
   }, [matchId, currentUserId]);
 
-  // Real-time messages subscription
+  const markMessagesRead = useCallback(
+    async (unreadMsgs: Message[]) => {
+      const toMark = unreadMsgs.filter(
+        (m) => m.sender_id !== currentUserId && !m.read_at
+      );
+      if (toMark.length === 0) return;
+
+      await Promise.all(
+        toMark.map(async (m) => {
+          try {
+            await updateDoc(doc(db, 'messages', m.id), {
+              read_at: serverTimestamp(),
+            });
+          } catch {
+            // Non-fatal read receipt update
+          }
+        })
+      );
+    },
+    [currentUserId]
+  );
+
   useEffect(() => {
     setLoading(true);
     const messagesQuery = query(
       collection(db, 'messages'),
-      where('match_id', '==', matchId),
-      where('is_deleted', '==', false),
-      orderBy('sent_at', 'desc'),
-      limit(MESSAGES_PER_PAGE)
+      where('participants', 'array-contains', currentUserId)
     );
 
     const unsubscribe = onSnapshot(
       messagesQuery,
       (snapshot) => {
-        const msgs = snapshot.docs.map((d) => ({
-          id: d.id,
-          ...d.data(),
-        })) as Message[];
-        msgs.reverse(); // Oldest first for display
+        const msgs = snapshot.docs
+          .map((d) => ({
+            id: d.id,
+            ...d.data(),
+          }) as Message)
+          .filter((m) => m.match_id === matchId && !m.is_deleted)
+          .sort((a, b) => {
+            const tA = a.sent_at?.toMillis?.() ?? Date.now();
+            const tB = b.sent_at?.toMillis?.() ?? Date.now();
+            return tA - tB;
+          });
         setMessages(msgs);
-        setHasMore(snapshot.docs.length === MESSAGES_PER_PAGE);
         setLoading(false);
-
-        // Mark messages as read
-        markMessagesRead();
+        void markMessagesRead(msgs);
       },
       (error) => {
-        console.error('Messages snapshot error:', error);
         setLoading(false);
+        handleFirestoreError(error, OperationType.LIST, 'messages');
       }
     );
 
     return () => unsubscribe();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matchId]);
+  }, [matchId, currentUserId, markMessagesRead]);
 
-  // Scroll to bottom on new messages
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Mark messages as read
-  const markMessagesRead = useCallback(async () => {
-    try {
-      const markReadFn = httpsCallable(functions, 'markRead');
-      await markReadFn({ match_id: matchId });
-    } catch {
-      // Silent fail — not critical
-    }
-  }, [matchId]);
-
-  // Load older messages — fixed: previously used startAfter(doc(...)) which is a DocumentReference,
-  // not a DocumentSnapshot, causing Firestore to throw. Now we fetch the snapshot of the oldest
-  // loaded message and paginate correctly. This also ensures we load OLDER messages, not re-load newest.
-  const loadOlderMessages = async () => {
-    if (!hasMore || loadingOlder || messages.length === 0) return;
-    setLoadingOlder(true);
-    try {
-      const oldestMsg = messages[0];
-      // Fetch the actual snapshot for the oldest message currently in view
-      const oldestSnap = await getDoc(doc(db, 'messages', oldestMsg.id));
-      if (!oldestSnap.exists()) {
-        setHasMore(false);
-        return;
-      }
-
-      const olderQuery = query(
-        collection(db, 'messages'),
-        where('match_id', '==', matchId),
-        where('is_deleted', '==', false),
-        orderBy('sent_at', 'desc'),
-        startAfter(oldestSnap),
-        limit(MESSAGES_PER_PAGE)
-      );
-      const { getDocs } = await import('firebase/firestore');
-      const snap = await getDocs(olderQuery);
-      const olderMsgs = snap.docs.map((d) => ({
-        id: d.id,
-        ...d.data(),
-      })) as Message[];
-      olderMsgs.reverse(); // Show oldest first in UI
-      setMessages((prev) => [...olderMsgs, ...prev]);
-      setHasMore(snap.docs.length === MESSAGES_PER_PAGE);
-    } catch (e) {
-      console.error('Failed to load older messages:', e);
-    } finally {
-      setLoadingOlder(false);
-    }
-  };
-
-  // Send message
   const handleSend = async () => {
-    const text = inputText.trim();
+    const text = inputText.trim().slice(0, 2000);
     if (!text || sending) return;
+
+    const msgParticipants =
+      participants.length === 2
+        ? participants
+        : otherUser
+          ? [currentUserId, otherUser.id]
+          : [currentUserId, currentUserId];
+
+    const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     setSending(true);
     setInputText('');
     try {
-      const sendFn = httpsCallable(functions, 'sendMessage');
-      await sendFn({ match_id: matchId, text });
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'messages', messageId), {
+        match_id: matchId,
+        sender_id: currentUserId,
+        participants: msgParticipants,
+        text,
+        is_deleted: false,
+        sent_at: serverTimestamp(),
+      });
+      batch.update(doc(db, 'matches', matchId), {
+        last_message_preview: text.slice(0, 200),
+        last_message_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `messages/${messageId}`);
+      }
       inputRef.current?.focus();
     } catch (e) {
       console.error('Failed to send message:', e);
-      setInputText(text); // Restore on failure
+      setInputText(text);
     } finally {
       setSending(false);
     }
@@ -182,7 +186,7 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
+      void handleSend();
     }
   };
 
@@ -193,7 +197,7 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
   };
 
   const formatDate = (timestamp?: Timestamp | null) => {
-    if (!timestamp) return '';
+    if (!timestamp) return 'Today';
     const date = timestamp.toDate();
     const today = new Date();
     const yesterday = new Date(today);
@@ -204,7 +208,6 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
     return date.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
-  // Group messages by date
   const groupedMessages: { date: string; messages: Message[] }[] = [];
   let currentDate = '';
   messages.forEach((msg) => {
@@ -219,7 +222,6 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
 
   return (
     <section className="chat-view">
-      {/* Chat Header */}
       <div className="chat-header">
         <button className="chat-back" onClick={onBack} aria-label="Go back">
           ←
@@ -238,7 +240,6 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
         </button>
       </div>
 
-      {/* Messages */}
       <div className="chat-messages" ref={messagesContainerRef}>
         {loading ? (
           <div className="chat-loading">
@@ -246,21 +247,11 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
           </div>
         ) : (
           <>
-            {hasMore && (
-              <button
-                className="load-older-btn"
-                onClick={loadOlderMessages}
-                disabled={loadingOlder}
-              >
-                {loadingOlder ? 'Loading…' : 'Load earlier messages'}
-              </button>
-            )}
-
             {messages.length === 0 ? (
               <div className="chat-empty">
                 <div className="chat-empty-icon">👋</div>
                 <p>
-                  Say hello to <strong>{otherUser?.full_name}</strong>!
+                  Say hello to <strong>{otherUser?.full_name ?? 'your peer'}</strong>!
                   <br />
                   You matched — start a conversation.
                 </p>
@@ -301,7 +292,6 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
         )}
       </div>
 
-      {/* Input */}
       <div className="chat-input-bar">
         <input
           ref={inputRef}

@@ -26,7 +26,7 @@ export default defineConfig({
   server: {
     // Allow external access for preview environments
     host: '0.0.0.0',
-    port: 5173,
+    port: 3000,
     // Accept any Host header (Vite 6+ blocks non-localhost hosts by default,
     // which breaks proxied cloud preview URLs)
     allowedHosts: true,

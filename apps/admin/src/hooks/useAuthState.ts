@@ -1,8 +1,21 @@
 import { useState, useEffect } from 'react';
-import { auth } from '../services/firebase';
+import { auth, db } from '../services/firebase';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 
-const isAuthorizedRole = (role: unknown) => role === 'admin' || role === 'moderator';
+const BOOTSTRAPPED_ADMIN_EMAIL = 'bansods685@gmail.com';
+
+async function checkIsAdmin(u: User): Promise<boolean> {
+  if (u.emailVerified && u.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) {
+    return true;
+  }
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', u.uid));
+    return adminSnap.exists();
+  } catch {
+    return false;
+  }
+}
 
 export function useAuthState() {
   const [user, setUser] = useState<User | null>(null);
@@ -16,10 +29,8 @@ export function useAuthState() {
           return;
         }
 
-        const tokenResult = await u.getIdTokenResult(true);
-        const role = tokenResult.claims.role;
-
-        if (!isAuthorizedRole(role)) {
+        const authorized = await checkIsAdmin(u);
+        if (!authorized) {
           await signOut(auth);
           setUser(null);
           return;

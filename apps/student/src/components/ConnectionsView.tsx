@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../services/firebase';
+import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { Avatar } from './Avatar';
 import type { StudentProfile } from './Verification';
 
@@ -96,11 +97,15 @@ function ConnectionRow({
   const [person, setPerson] = useState<StudentProfile>();
 
   useEffect(() => {
-    getDoc(doc(db, 'students', match.otherId)).then((s) => {
-      if (s.exists()) {
-        setPerson({ id: s.id, ...s.data() } as StudentProfile);
-      }
-    });
+    getDoc(doc(db, 'students', match.otherId))
+      .then((s) => {
+        if (s.exists()) {
+          setPerson({ ...(s.data() as Omit<StudentProfile, 'id'>), id: s.id });
+        }
+      })
+      .catch((err) => {
+        handleFirestoreError(err, OperationType.GET, `students/${match.otherId}`);
+      });
   }, [match.otherId]);
 
   // Hide if search doesn't match

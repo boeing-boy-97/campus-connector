@@ -1,0 +1,560 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Administrator user record granting elevated moderation privileges.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified administrator email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "moderator"],
+          "description": "Administrative role level."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the admin record was created."
+        }
+      },
+      "required": ["uid", "email", "role", "created_at"]
+    },
+    "College": {
+      "title": "College",
+      "description": "Registered college campus metadata and verification status.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "short_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "verified_status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "short_name", "domain", "verified_status", "created_at"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Public campus student profile (non-PII fields visible to verified campus peers).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "college_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "full_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "year": {
+          "type": "number"
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["male", "female", "other", "prefer_not_to_say"]
+        },
+        "interests": {
+          "type": "array",
+          "description": "Up to 20 student interest tags."
+        },
+        "profile_photos": {
+          "type": "array",
+          "description": "Up to 6 profile photo URLs."
+        },
+        "intent_flags": {
+          "type": "object",
+          "description": "Connection intent flags map."
+        },
+        "verification_status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected", "suspended"]
+        },
+        "is_active": {
+          "type": "boolean"
+        },
+        "is_profile_complete": {
+          "type": "boolean"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "college_id",
+        "full_name",
+        "branch",
+        "year",
+        "bio",
+        "verification_status",
+        "is_active",
+        "is_profile_complete",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "StudentPrivate": {
+      "title": "StudentPrivate",
+      "description": "Private PII details for a student, readable only by the owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "college_email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "date_of_birth": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "consent_version": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "consent_given_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "college_email", "consent_version", "consent_given_at", "updated_at"]
+    },
+    "VerificationRequest": {
+      "title": "VerificationRequest",
+      "description": "Student campus verification submission.",
+      "type": "object",
+      "properties": {
+        "student_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "college_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uniform_photo_url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "review_status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "review_notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "submitted_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reviewed_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["student_id", "college_id", "uniform_photo_url", "review_status", "submitted_at"]
+    },
+    "ConnectRequest": {
+      "title": "ConnectRequest",
+      "description": "Peer-to-peer connection request within the same college.",
+      "type": "object",
+      "properties": {
+        "from_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "to_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "college_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "match_type": {
+          "type": "string",
+          "enum": ["dating", "friendship", "study", "hackathon", "project"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined", "expired"]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["from_id", "to_id", "college_id", "match_type", "status", "created_at", "updated_at"]
+    },
+    "Match": {
+      "title": "Match",
+      "description": "Active or unmatched peer connection enabling chat.",
+      "type": "object",
+      "properties": {
+        "student_a_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "student_b_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "college_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "match_type": {
+          "type": "string",
+          "enum": ["dating", "friendship", "study", "hackathon", "project"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "unmatched"]
+        },
+        "last_message_preview": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "matched_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["student_a_id", "student_b_id", "college_id", "match_type", "status", "matched_at", "updated_at"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Chat message inside an active match.",
+      "type": "object",
+      "properties": {
+        "match_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sender_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "is_deleted": {
+          "type": "boolean"
+        },
+        "sent_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "read_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["match_id", "sender_id", "text", "is_deleted", "sent_at"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Safety moderation report submitted by a student.",
+      "type": "object",
+      "properties": {
+        "reporter_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reported_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "college_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "reviewed", "action_taken", "dismissed"]
+        },
+        "action_taken": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["reporter_id", "reported_id", "college_id", "reason", "status", "created_at", "updated_at"]
+    },
+    "Block": {
+      "title": "Block",
+      "description": "User block record preventing interaction.",
+      "type": "object",
+      "properties": {
+        "blocker_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "blocked_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["blocker_id", "blocked_id", "created_at"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification item.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "new_match",
+            "new_message",
+            "connect_request",
+            "verification_approved",
+            "verification_rejected"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "is_read": {
+          "type": "boolean"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["user_id", "type", "title", "body", "is_read", "created_at"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Administrative audit trail entry.",
+      "type": "object",
+      "properties": {
+        "admin_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "target_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "target_collection": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["admin_id", "action", "target_id", "target_collection", "created_at"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Admin role records."
+    },
+    "/colleges/{collegeId}": {
+      "schema": { "$ref": "#/entities/College" },
+      "description": "Verified college directory."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Campus student profiles (public campus fields)."
+    },
+    "/students/{studentId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/StudentPrivate" },
+      "description": "Private PII details isolated per student."
+    },
+    "/verification_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/VerificationRequest" },
+      "description": "Student verification photo submissions."
+    },
+    "/connect_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ConnectRequest" },
+      "description": "Peer connection requests."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/Match" },
+      "description": "Active and unmatched student connections."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Chat messages between matched students."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Safety reports submitted by students."
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/Block" },
+      "description": "Student block records."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "In-app notifications for students."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Admin action audit logs."
+    }
+  }
+}

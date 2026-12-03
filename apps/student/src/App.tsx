@@ -1,9 +1,19 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import type { User } from 'firebase/auth';
-import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
-import { auth, db, functions, firebaseConfigError } from './services/firebase';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db, firebaseConfigError } from './services/firebase';
 import { AuthScreen } from './components/AuthScreen';
 import { Verification } from './components/Verification';
 import type { StudentProfile } from './components/Verification';
@@ -16,11 +26,7 @@ import { ProfileView } from './components/ProfileView';
 import { Avatar } from './components/Avatar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { isSessionDead, signOutEverywhere, wasSignedOut } from './utils/authGuard';
-
-// Detected once: Safari (incl. all iOS browsers) cannot keep an OAuth popup
-// opener alive through the Google round-trip, so we use redirect sign-in there.
-const IS_SAFARI_BROWSER =
-  typeof navigator !== 'undefined' && /^((?!chrome|chromium|android).)*safari/i.test(navigator.userAgent);
+import { handleFirestoreError, OperationType } from './utils/firestoreErrors';
 
 function ConfigErrorScreen({ error }: { error: string }) {
   return (
@@ -30,21 +36,11 @@ function ConfigErrorScreen({ error }: { error: string }) {
       <p style={{ maxWidth: 560, textAlign: 'center', lineHeight: 1.6 }}>
         {error}
       </p>
-      <p style={{ maxWidth: 560, textAlign: 'center', fontSize: 14, opacity: 0.8 }}>
-        This happens when Vercel environment variables are missing. Add the{' '}
-        <code>VITE_FIREBASE_*</code> variables in Vercel → Settings → Environment Variables and redeploy.
-        See <code>apps/student/README.md</code> for the full checklist.
-      </p>
       <div className="error-actions">
         <button className="primary" onClick={() => window.location.reload()} style={{ width: 'auto' }}>
           Reload
         </button>
       </div>
-      {import.meta.env.DEV && (
-        <pre className="error-details" style={{ maxWidth: 700, whiteSpace: 'pre-wrap' }}>
-          {error}
-        </pre>
-      )}
     </div>
   );
 }
@@ -59,15 +55,7 @@ const NAV_ITEMS: { id: View; label: string; icon: string }[] = [
   { id: 'profile', label: 'Profile', icon: '◉' },
 ];
 
-const callFunction = async <T,>(name: string, data?: object): Promise<{ data: T }> => {
-  const callable = httpsCallable<object, { success: boolean; data: T }>(functions, name);
-  const res = await callable(data ?? {});
-  return { data: res.data.data };
-};
-
 export default function App() {
-  // If Firebase config is missing, render a helpful error instead of blank screen.
-  // Kept outside `AppMain` so React hooks never run conditionally (rules-of-hooks).
   if (firebaseConfigError) {
     return <ConfigErrorScreen error={firebaseConfigError} />;
   }
@@ -89,29 +77,58 @@ function AppMain() {
   const [activeChatMatchId, setActiveChatMatchId] = useState<string | null>(null);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
 
-  // Auto-dismiss toast after 5 seconds
-  const showToast = useCallback((msg: string) => {
-    if (toastTimer) clearTimeout(toastTimer);
-    setToast(msg);
-    const timer = setTimeout(() => setToast(''), 5000);
-    setToastTimer(timer);
-  }, [toastTimer]);
+  const showToast = useCallback(
+    (msg: string) => {
+      if (toastTimer) clearTimeout(toastTimer);
+      setToast(msg);
+      const timer = setTimeout(() => setToast(''), 5000);
+      setToastTimer(timer);
+    },
+    [toastTimer]
+  );
 
-  // Fetch student profile
+  // Fetch student profile directly from Firestore
   const fetchProfile = useCallback(async () => {
-    try {
-      const result = await callFunction<StudentProfile>('getProfile');
-      setProfile(result?.data ?? null);
-    } catch {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
       setProfile(null);
+      return;
+    }
+
+    const path = `students/${currentUser.uid}`;
+    try {
+      const snap = await getDoc(doc(db, 'students', currentUser.uid));
+      if (!snap.exists()) {
+        setProfile(null);
+        return;
+      }
+
+      let collegeEmail = currentUser.email ?? undefined;
+      try {
+        const privateSnap = await getDoc(doc(db, 'students', currentUser.uid, 'private', 'details'));
+        if (privateSnap.exists()) {
+          const privData = privateSnap.data();
+          if (typeof privData.college_email === 'string') {
+            collegeEmail = privData.college_email;
+          }
+        }
+      } catch {
+        // Fallback to Firebase Auth email if private doc doesn't exist yet
+      }
+
+      setProfile({
+        ...(snap.data() as Omit<StudentProfile, 'id'>),
+        id: snap.id,
+        college_email: collegeEmail,
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
     }
   }, []);
 
-  // Listen to Auth State changes
+  // Listen to Firebase Auth State changes
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      // A session must never outlive an intentional sign-out, even in another
-      // tab, and must not survive a deleted/disabled account.
       if (currentUser) {
         if (wasSignedOut()) {
           await signOutEverywhere().catch(() => {});
@@ -125,7 +142,12 @@ function AppMain() {
 
       setUser(currentUser);
       if (currentUser) {
-        await fetchProfile();
+        try {
+          await fetchProfile();
+        } catch (err) {
+          console.error('Failed to load profile:', err);
+          setProfile(null);
+        }
       } else {
         setProfile(null);
         setCards([]);
@@ -139,78 +161,86 @@ function AppMain() {
     return () => unsubscribe();
   }, [fetchProfile]);
 
-  // Real-time Firestore subscriptions for matches and notifications
+  // Real-time Firestore subscriptions for matches, notifications, and connect requests
   useEffect(() => {
     if (!user) return;
 
-    // Matches where user is student_a
-    const matchesQueryA = query(collection(db, 'matches'), where('student_a_id', '==', user.uid), where('status', '==', 'active'));
+    const matchesQueryA = query(collection(db, 'matches'), where('student_a_id', '==', user.uid));
     const unsubMatchesA = onSnapshot(
       matchesQueryA,
       (snapshot) => {
-        const matchesA = snapshot.docs.map((docSnap) => ({
-          id: docSnap.id,
-          ...(docSnap.data() as Omit<MatchItem, 'id' | 'otherId'>),
-          otherId: docSnap.data().student_b_id,
-        }));
+        const matchesA = snapshot.docs
+          .map((docSnap) => ({
+            id: docSnap.id,
+            ...(docSnap.data() as Omit<MatchItem, 'id' | 'otherId'>),
+            otherId: docSnap.data().student_b_id as string,
+          }))
+          .filter((m) => m.status === 'active');
         setMatches((prev) => {
           const matchesB = prev.filter((m) => m.student_b_id === user.uid);
           return [...matchesA, ...matchesB];
         });
       },
-      (error) => console.warn('Matches snapshot error:', error)
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'matches');
+      }
     );
 
-    // Matches where user is student_b
-    const matchesQueryB = query(collection(db, 'matches'), where('student_b_id', '==', user.uid), where('status', '==', 'active'));
+    const matchesQueryB = query(collection(db, 'matches'), where('student_b_id', '==', user.uid));
     const unsubMatchesB = onSnapshot(
       matchesQueryB,
       (snapshot) => {
-        const matchesB = snapshot.docs.map((docSnap) => ({
-          id: docSnap.id,
-          ...(docSnap.data() as Omit<MatchItem, 'id' | 'otherId'>),
-          otherId: docSnap.data().student_a_id,
-        }));
+        const matchesB = snapshot.docs
+          .map((docSnap) => ({
+            id: docSnap.id,
+            ...(docSnap.data() as Omit<MatchItem, 'id' | 'otherId'>),
+            otherId: docSnap.data().student_a_id as string,
+          }))
+          .filter((m) => m.status === 'active');
         setMatches((prev) => {
           const matchesA = prev.filter((m) => m.student_a_id === user.uid);
           return [...matchesA, ...matchesB];
         });
       },
-      (error) => console.warn('Matches snapshot error:', error)
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'matches');
+      }
     );
 
-    // Notifications
     const noticesQuery = query(
       collection(db, 'notifications'),
       where('user_id', '==', user.uid),
-      orderBy('created_at', 'desc'),
       limit(30)
     );
     const unsubNotices = onSnapshot(
       noticesQuery,
       (snapshot) => {
-        setNotices(
-          snapshot.docs.map((docSnap) => ({
-            id: docSnap.id,
-            ...(docSnap.data() as Omit<NoticeItem, 'id'>),
-          }))
-        );
+        const items = snapshot.docs.map((docSnap) => ({
+          id: docSnap.id,
+          ...(docSnap.data() as Omit<NoticeItem, 'id'>),
+        }));
+        items.sort((a, b) => {
+          const tA = (a.created_at as { toMillis?: () => number })?.toMillis?.() ?? 0;
+          const tB = (b.created_at as { toMillis?: () => number })?.toMillis?.() ?? 0;
+          return tB - tA;
+        });
+        setNotices(items);
       },
-      (error) => console.warn('Notifications snapshot error:', error)
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'notifications');
+      }
     );
 
-    // Incoming connect requests count
-    const requestsQuery = query(
-      collection(db, 'connect_requests'),
-      where('to_id', '==', user.uid),
-      where('status', '==', 'pending')
-    );
+    const requestsQuery = query(collection(db, 'connect_requests'), where('to_id', '==', user.uid));
     const unsubRequests = onSnapshot(
       requestsQuery,
       (snapshot) => {
-        setPendingRequestCount(snapshot.size);
+        const pendingCount = snapshot.docs.filter((d) => d.data().status === 'pending').length;
+        setPendingRequestCount(pendingCount);
       },
-      (error) => console.warn('Requests snapshot error:', error)
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'connect_requests');
+      }
     );
 
     return () => {
@@ -221,39 +251,72 @@ function AppMain() {
     };
   }, [user]);
 
-  // Fetch discovery recommendations
+  // Fetch discovery recommendations directly from Firestore
   const getRecommendations = useCallback(async () => {
-    if (!user || profile?.verification_status !== 'approved') return;
+    if (!user || !profile?.is_profile_complete) return;
     setCardsLoading(true);
     try {
-      const res = await callFunction<{ profiles?: StudentProfile[]; recommendations?: StudentProfile[]; students?: StudentProfile[] }>(
-        'getRecommendations',
-        { page_size: 20 }
+      const studentsQuery = query(
+        collection(db, 'students'),
+        where('is_active', '==', true),
+        limit(40)
       );
-      // The backend (match.service.getRecommendations) returns `profiles`;
-      // keep the legacy keys as fallbacks for older function deployments.
-      setCards(res.data.profiles ?? res.data.recommendations ?? res.data.students ?? []);
+      let snap;
+      try {
+        snap = await getDocs(studentsQuery);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, 'students');
+      }
+
+      const matchedIds = new Set(matches.map((m) => m.otherId));
+      const peers = snap.docs
+        .map((d) => ({ ...(d.data() as Omit<StudentProfile, 'id'>), id: d.id }))
+        .filter((s) => s.id !== user.uid && s.is_profile_complete && !matchedIds.has(s.id));
+
+      setCards(peers.slice(0, 20));
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not load recommendations.';
       showToast(msg);
     } finally {
       setCardsLoading(false);
     }
-  }, [user, profile?.verification_status, showToast]);
+  }, [user, profile?.is_profile_complete, matches, showToast]);
 
   useEffect(() => {
-    if (user && profile?.verification_status === 'approved') {
+    if (user && profile?.is_profile_complete) {
       void getRecommendations();
     }
-  }, [user, profile?.verification_status, getRecommendations]);
+  }, [user, profile?.is_profile_complete, getRecommendations]);
 
-  // Send connection request
+  // Send connection request directly via Firestore
   const handleConnect = async (student: StudentProfile) => {
+    if (!user || !profile) return;
+    const requestId = `req_${user.uid}_${student.id}_${Date.now()}`;
+    const notifId = `notif_${student.id}_${Date.now()}`;
     try {
-      await callFunction('sendConnectRequest', {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'connect_requests', requestId), {
+        from_id: user.uid,
         to_id: student.id,
+        college_id: profile.college_id || 'campus_default',
         match_type: 'friendship',
+        status: 'pending',
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
       });
+      batch.set(doc(db, 'notifications', notifId), {
+        user_id: student.id,
+        type: 'connect_request',
+        title: 'New connection request',
+        body: `${profile.full_name} wants to connect with you.`,
+        is_read: false,
+        created_at: serverTimestamp(),
+      });
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `connect_requests/${requestId}`);
+      }
       setCards((current) => current.filter((x) => x.id !== student.id));
       showToast(`Connection request sent to ${student.full_name}.`);
     } catch (e) {
@@ -278,7 +341,6 @@ function AppMain() {
     setView('chat');
   };
 
-  // Route changes always dismiss the compact-screen account menu.
   const goToView = (next: View) => {
     setView(next);
     setActiveChatMatchId(null);
@@ -288,7 +350,6 @@ function AppMain() {
   const activeMatches = useMemo(() => matches.filter((x) => x.status === 'active'), [matches]);
   const unreadCount = useMemo(() => notices.filter((x) => !x.is_read).length, [notices]);
 
-  // Initial loading splash screen
   if (authLoading) {
     return (
       <div className="splash">
@@ -300,16 +361,15 @@ function AppMain() {
     );
   }
 
-  // Guest route
   if (!user) {
     return (
       <ErrorBoundary>
-        <AuthScreen initialIsSafari={IS_SAFARI_BROWSER} />
+        <AuthScreen />
       </ErrorBoundary>
     );
   }
 
-  const isProfileIncomplete = !profile || profile.verification_status !== 'approved';
+  const isProfileIncomplete = !profile || !profile.is_profile_complete;
 
   return (
     <ErrorBoundary>
@@ -342,8 +402,8 @@ function AppMain() {
               <div className="mobile-menu-user">
                 <Avatar student={profile ?? undefined} size="small" />
                 <div>
-                  <strong>{profile?.full_name ?? 'Your account'}</strong>
-                  <span>{profile?.college_email ?? 'Verified student'}</span>
+                  <strong>{profile?.full_name ?? user.displayName ?? 'Your account'}</strong>
+                  <span>{profile?.college_email ?? user.email ?? 'Signed in'}</span>
                 </div>
               </div>
               <button
@@ -361,7 +421,8 @@ function AppMain() {
 
         <aside className="sidebar">
           <div className="college-pill">
-            <span className="status-dot" /> VERIFIED CAMPUS
+            <span className="status-dot" />{' '}
+            {profile?.verification_status === 'approved' ? 'VERIFIED CAMPUS' : 'CAMPUS MEMBER'}
           </div>
 
           <nav>

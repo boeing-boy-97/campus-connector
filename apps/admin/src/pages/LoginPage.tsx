@@ -1,30 +1,41 @@
 import { useState } from 'react';
-import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { auth } from '../services/firebase';
+import { GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db } from '../services/firebase';
 import { useNavigate } from 'react-router-dom';
 
-const isAuthorizedRole = (role: unknown) => role === 'admin' || role === 'moderator';
+const BOOTSTRAPPED_ADMIN_EMAIL = 'bansods685@gmail.com';
 
 export default function LoginPage() {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const navigate = useNavigate();
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-
+  const handleGoogleLogin = async () => {
     setError('');
     setLoading(true);
 
     try {
-      const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
-      const tokenResult = await credential.user.getIdTokenResult(true);
-      const role = tokenResult.claims.role;
+      const provider = new GoogleAuthProvider();
+      provider.addScope('email');
+      provider.addScope('profile');
+      provider.setCustomParameters({ prompt: 'select_account' });
 
-      if (!isAuthorizedRole(role)) {
+      const credential = await signInWithPopup(auth, provider);
+      const u = credential.user;
+
+      let authorized = u.emailVerified && u.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+      if (!authorized) {
+        try {
+          const adminSnap = await getDoc(doc(db, 'admins', u.uid));
+          authorized = adminSnap.exists();
+        } catch {
+          authorized = false;
+        }
+      }
+
+      if (!authorized) {
         await signOut(auth);
         setError('Access denied. This dashboard is restricted to admin and moderator accounts.');
         return;
@@ -32,19 +43,12 @@ export default function LoginPage() {
 
       navigate('/dashboard');
     } catch (err: unknown) {
-      console.error('Admin login failed:', err);
-      if (err instanceof Error && 'code' in err) {
-        const code = (err as { code?: string }).code;
-        const messageMap: Record<string, string> = {
-          'auth/invalid-credential': 'The email or password is incorrect.',
-          'auth/user-not-found': 'No account exists for that email.',
-          'auth/wrong-password': 'The password is incorrect.',
-          'auth/too-many-requests': 'Too many login attempts. Please wait a moment and try again.',
-          'auth/network-request-failed': 'Network error. Please check your connection and try again.',
-        };
-        setError(messageMap[code ?? ''] ?? 'Login failed. Please try again.');
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setError('');
         return;
       }
+      console.error('Admin login failed:', err);
       setError('Login failed. Please try again.');
     } finally {
       setLoading(false);
@@ -81,8 +85,7 @@ export default function LoginPage() {
               width: 70,
               height: 70,
               borderRadius: 18,
-              background:
-                'linear-gradient(135deg, #6C63FF, #E91E63)',
+              background: 'linear-gradient(135deg, #6C63FF, #E91E63)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -144,62 +147,19 @@ export default function LoginPage() {
             </div>
           )}
 
-          <form onSubmit={handleLogin}>
-            <div className="form-group">
-              <label
-                className="form-label"
-                htmlFor="email"
-              >
-                Email Address
-              </label>
-
-              <input
-                id="email"
-                className="form-input"
-                type="email"
-                placeholder="admin@campusconnect.app"
-                value={email}
-                onChange={(e) =>
-                  setEmail(e.target.value)
-                }
-                required
-              />
-            </div>
-
-            <div className="form-group">
-              <label
-                className="form-label"
-                htmlFor="password"
-              >
-                Password
-              </label>
-
-              <input
-                id="password"
-                className="form-input"
-                type="password"
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) =>
-                  setPassword(e.target.value)
-                }
-                required
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="btn btn-primary"
-              style={{
-                width: '100%',
-                marginTop: 8,
-                justifyContent: 'center',
-              }}
-              disabled={loading}
-            >
-              {loading ? 'Signing In...' : 'Sign In'}
-            </button>
-          </form>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleGoogleLogin}
+            style={{
+              width: '100%',
+              marginTop: 8,
+              justifyContent: 'center',
+            }}
+            disabled={loading}
+          >
+            {loading ? 'Signing In...' : 'Sign In with Google'}
+          </button>
         </div>
 
         <p

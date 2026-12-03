@@ -15,7 +15,7 @@
     "start": "node lib/backend/functions/src/server.js",
     "deploy": "npx firebase deploy --only functions",
     "logs": "npx firebase functions:log",
-    "lint": "npx eslint --ext .ts src/",
+    "lint": "ESLINT_USE_FLAT_CONFIG=false ./node_modules/.bin/eslint --ext .ts src/",
     "test": "npx jest --forceExit --coverage"
   },
   "dependencies": {

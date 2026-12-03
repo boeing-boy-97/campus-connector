@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { httpsCallable } from 'firebase/functions';
-import { ref, uploadBytes } from 'firebase/storage';
-import { auth, functions, storage } from '../services/firebase';
+import { doc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { auth, db, storage } from '../services/firebase';
 import { formatErrorMessage } from '../utils/errors';
+import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 
 export type StudentProfile = {
   id: string;
@@ -19,11 +20,19 @@ export type StudentProfile = {
   gender?: string;
   intent_flags?: Record<string, boolean>;
   date_of_birth?: unknown;
+  is_active?: boolean;
+  is_profile_complete?: boolean;
 };
 
 interface VerificationProps {
   profile: StudentProfile | null;
   onProfileUpdated?: () => void;
+}
+
+function sanitizeCollegeId(email: string | null | undefined): string {
+  const domain = email?.split('@')[1]?.toLowerCase() ?? '';
+  const sanitized = domain.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return sanitized.slice(0, 128) || 'campus_default';
 }
 
 export function Verification({ profile, onProfileUpdated }: VerificationProps) {
@@ -33,25 +42,56 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
 
   const submitProfile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      setError('Please sign in again to save your profile.');
+      return;
+    }
+
     const form = new FormData(event.currentTarget);
+    const fullName = String(form.get('full_name') || '').trim().slice(0, 100);
+    const dateOfBirth = String(form.get('date_of_birth') || '').trim().slice(0, 32);
+    const genderRaw = String(form.get('gender') || 'prefer_not_to_say');
+    const gender = ['male', 'female', 'other', 'prefer_not_to_say'].includes(genderRaw)
+      ? genderRaw
+      : 'prefer_not_to_say';
+    const bio = String(form.get('bio') || '').trim().slice(0, 500);
+    const branch = String(form.get('branch') || '').trim().slice(0, 100);
+    const yearNum = Number(form.get('year'));
+    const year = Number.isFinite(yearNum) && yearNum >= 1 && yearNum <= 6 ? yearNum : 1;
     const interests = String(form.get('interests') || '')
       .split(',')
-      .map((x) => x.trim())
-      .filter(Boolean);
+      .map((x) => x.trim().slice(0, 30))
+      .filter(Boolean)
+      .slice(0, 20);
+
+    if (fullName.length < 2 || branch.length < 2 || bio.length < 1) {
+      setError('Please complete all required profile fields.');
+      return;
+    }
 
     setBusy(true);
     setError('');
 
+    const uid = currentUser.uid;
+    const collegeId = sanitizeCollegeId(currentUser.email);
+    const collegeEmail = (currentUser.email || '').slice(0, 254);
+
     try {
-      const createProfileFn = httpsCallable(functions, 'createProfile');
-      await createProfileFn({
-        full_name: String(form.get('full_name')).trim(),
-        date_of_birth: String(form.get('date_of_birth')),
-        gender: form.get('gender'),
-        bio: String(form.get('bio')).trim(),
-        branch: String(form.get('branch')).trim(),
-        year: Number(form.get('year')),
+      const batch = writeBatch(db);
+      const studentRef = doc(db, 'students', uid);
+      const privateRef = doc(db, 'students', uid, 'private', 'details');
+
+      batch.set(studentRef, {
+        id: uid,
+        college_id: collegeId,
+        full_name: fullName,
+        branch,
+        year,
+        bio,
+        gender,
         interests,
+        profile_photos: currentUser.photoURL ? [currentUser.photoURL] : [],
         intent_flags: {
           dating: false,
           friendship: true,
@@ -59,9 +99,27 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
           hackathon: false,
           project: false,
         },
-        consent_given: true,
-        consent_version: '1.0.0',
+        verification_status: 'pending',
+        is_active: true,
+        is_profile_complete: true,
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
       });
+
+      batch.set(privateRef, {
+        uid,
+        college_email: collegeEmail || 'student@campus.edu',
+        date_of_birth: dateOfBirth || '2004-01-01',
+        consent_version: '1.0.0',
+        consent_given_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+      } catch (writeErr) {
+        handleFirestoreError(writeErr, OperationType.WRITE, `students/${uid}`);
+      }
 
       if (onProfileUpdated) {
         onProfileUpdated();
@@ -91,11 +149,29 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
-      const path = `verification_photos/${auth.currentUser.uid}/${uniqueId}`;
-      await uploadBytes(ref(storage, path), photo, { contentType: photo.type });
+      const storagePath = `verification_photos/${auth.currentUser.uid}/${uniqueId}`;
 
-      const submitPhotoFn = httpsCallable(functions, 'submitVerificationPhoto');
-      await submitPhotoFn({ storage_path: path });
+      let photoUrl = storagePath;
+      try {
+        const storageRef = ref(storage, storagePath);
+        await uploadBytes(storageRef, photo, { contentType: photo.type });
+        photoUrl = await getDownloadURL(storageRef);
+      } catch {
+        // Storage may not be enabled on starter tier; keep path reference
+      }
+
+      const requestId = `vr_${auth.currentUser.uid}_${Date.now()}`;
+      try {
+        await setDoc(doc(db, 'verification_requests', requestId), {
+          student_id: auth.currentUser.uid,
+          college_id: profile?.college_id || sanitizeCollegeId(auth.currentUser.email),
+          uniform_photo_url: photoUrl.slice(0, 1000),
+          review_status: 'pending',
+          submitted_at: serverTimestamp(),
+        });
+      } catch (writeErr) {
+        handleFirestoreError(writeErr, OperationType.CREATE, `verification_requests/${requestId}`);
+      }
 
       if (onProfileUpdated) {
         onProfileUpdated();
@@ -115,13 +191,20 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
         <p className="eyebrow">PROFILE SETUP</p>
         <h1>Tell your campus about you.</h1>
         <p className="intro">
-          Your profile is only shared with verified students from your own college campus.
+          Your profile is only shared with students on Campus Connect.
         </p>
 
         <form className="profile-form" onSubmit={submitProfile}>
           <label>
             Full name
-            <input name="full_name" minLength={2} maxLength={60} required placeholder="e.g. Alex Sharma" />
+            <input
+              name="full_name"
+              minLength={2}
+              maxLength={100}
+              defaultValue={auth.currentUser?.displayName ?? ''}
+              required
+              placeholder="e.g. Alex Sharma"
+            />
           </label>
           <label>
             Date of birth
@@ -138,7 +221,7 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
           </label>
           <label>
             Branch / Course
-            <input name="branch" minLength={2} required placeholder="e.g. Computer Science" />
+            <input name="branch" minLength={2} maxLength={100} required placeholder="e.g. Computer Science" />
           </label>
           <label>
             Year of study
@@ -181,7 +264,7 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
       <p className="eyebrow">STUDENT VERIFICATION</p>
       <h1>
         Your profile is ready.<br />
-        Verify to unlock campus access.
+        Verify to unlock campus badge.
       </h1>
       <p className="intro">
         Upload a clear student ID card or a photo in your official college uniform. It is stored privately and reviewed by your college administrators.

@@ -18,7 +18,9 @@
       "@config/*": ["src/config/*"],
       "@utils/*": ["src/utils/*"],
       "@middleware/*": ["src/middleware/*"],
-      "@services/*": ["src/services/*"]
+      "@services/*": ["src/services/*"],
+      "firebase-admin": ["./node_modules/firebase-admin/lib"],
+      "firebase-admin/firestore": ["./node_modules/firebase-admin/lib/firestore"]
     },
     "experimentalDecorators": true,
     "emitDecoratorMetadata": false

@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { httpsCallable } from 'firebase/functions';
-import { functions } from '../services/firebase';
+import { deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { auth, db } from '../services/firebase';
+import { signOutEverywhere } from '../utils/authGuard';
+import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import type { StudentProfile } from './Verification';
 import { Avatar } from './Avatar';
 
@@ -28,41 +30,59 @@ export function ProfileView({ profile, onProfileUpdated }: ProfileViewProps) {
 
   const handleEditSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (!profile) return;
+
     const form = new FormData(e.currentTarget);
+    const branch = String(form.get('branch') || '').trim().slice(0, 100);
+    const bio = String(form.get('bio') || '').trim().slice(0, 500);
+    const yearNum = Number(form.get('year'));
+    const year = Number.isFinite(yearNum) && yearNum >= 1 && yearNum <= 6 ? yearNum : 1;
     const interests = String(form.get('interests') || '')
       .split(',')
-      .map((x) => x.trim())
-      .filter(Boolean);
+      .map((x) => x.trim().slice(0, 30))
+      .filter(Boolean)
+      .slice(0, 20);
 
     setBusy(true);
     setError('');
     try {
-      const updateFn = httpsCallable(functions, 'updateProfile');
-      await updateFn({
-        bio: String(form.get('bio')).trim(),
-        branch: String(form.get('branch')).trim(),
-        year: Number(form.get('year')),
-        interests,
-      });
+      try {
+        await updateDoc(doc(db, 'students', profile.id), {
+          bio,
+          branch,
+          year,
+          interests,
+          updated_at: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `students/${profile.id}`);
+      }
       setEditing(false);
       onProfileUpdated?.();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to update profile.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update profile.');
     } finally {
       setBusy(false);
     }
   };
 
   const handleDeleteAccount = async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
     if (!confirm('Are you absolutely sure? This action cannot be undone.')) return;
-    const reason = prompt('Please tell us why you are leaving (optional):') || '';
     setBusy(true);
+    setError('');
     try {
-      const deleteFn = httpsCallable(functions, 'deleteAccount');
-      await deleteFn({ confirmation: 'DELETE MY ACCOUNT', reason: 'other', feedback: reason });
+      try {
+        await deleteDoc(doc(db, 'students', uid, 'private', 'details'));
+        await deleteDoc(doc(db, 'students', uid));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `students/${uid}`);
+      }
+      await signOutEverywhere();
       window.location.reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to delete account.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete account.');
     } finally {
       setBusy(false);
     }
@@ -150,12 +170,12 @@ export function ProfileView({ profile, onProfileUpdated }: ProfileViewProps) {
 
         <div className="profile-block">
           <p className="eyebrow">EMAIL</p>
-          <p>{(profile as any)?.college_email || 'Not available'}</p>
+          <p>{profile?.college_email || auth.currentUser?.email || 'Not available'}</p>
         </div>
 
         <div className="profile-block">
           <p className="eyebrow">COLLEGE</p>
-          <p>{(profile as any)?.college_id || 'Not linked'}</p>
+          <p>{profile?.college_id || 'Not linked'}</p>
         </div>
 
         <div className="profile-block">
@@ -177,6 +197,7 @@ export function ProfileView({ profile, onProfileUpdated }: ProfileViewProps) {
             Permanently delete your account and all associated data. This action cannot be undone.
             Compliant with DPDP Act 2023.
           </p>
+          {error && <p className="form-error-text" role="alert">{error}</p>}
           <button
             className="delete-account-btn"
             onClick={handleDeleteAccount}
@@ -199,7 +220,7 @@ export function ProfileView({ profile, onProfileUpdated }: ProfileViewProps) {
               ? '✓ VERIFIED STUDENT'
               : '⏳ VERIFICATION PENDING'}
           </span>
-          <h1>{profile?.full_name || 'Campus Student'}</h1>
+          <h1>{profile?.full_name || auth.currentUser?.displayName || 'Campus Student'}</h1>
           <p>
             {profile?.branch}
             {profile?.year ? ` · Year ${profile.year}` : ''}
@@ -244,8 +265,8 @@ export function ProfileView({ profile, onProfileUpdated }: ProfileViewProps) {
       <div className="profile-block">
         <p className="eyebrow">CONNECTION INTENTS</p>
         <div className="tags">
-          {(profile as any)?.intent_flags
-            ? Object.entries((profile as any).intent_flags)
+          {profile?.intent_flags
+            ? Object.entries(profile.intent_flags)
                 .filter(([, v]) => v)
                 .map(([k]) => (
                   <span key={k}>{k.charAt(0).toUpperCase() + k.slice(1)}</span>

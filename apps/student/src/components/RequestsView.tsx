@@ -1,7 +1,17 @@
 import { useState, useEffect, useCallback } from 'react';
-import { collection, query, where, onSnapshot, doc, getDoc } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
-import { db, functions } from '../services/firebase';
+import {
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { db } from '../services/firebase';
+import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { Avatar } from './Avatar';
 import type { StudentProfile } from './Verification';
 
@@ -9,6 +19,7 @@ export interface ConnectRequest {
   id: string;
   from_id: string;
   to_id: string;
+  college_id?: string;
   match_type?: string;
   message?: string;
   status: string;
@@ -31,67 +42,76 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
   const [activeTab, setActiveTab] = useState<'incoming' | 'sent'>('incoming');
   const [handlingId, setHandlingId] = useState<string | null>(null);
 
-  // Real-time subscription to incoming requests
   useEffect(() => {
     setLoading(true);
 
-    // Incoming requests (where current user is the recipient)
     const incomingQuery = query(
       collection(db, 'connect_requests'),
-      where('to_id', '==', currentUserId),
-      where('status', '==', 'pending')
+      where('to_id', '==', currentUserId)
     );
 
-    const unsubIncoming = onSnapshot(incomingQuery, async (snapshot) => {
-      const requests: RequestWithProfile[] = await Promise.all(
-        snapshot.docs.map(async (d) => {
-          const data = d.data() as ConnectRequest;
-          const req: RequestWithProfile = { ...data, id: d.id };
+    const unsubIncoming = onSnapshot(
+      incomingQuery,
+      async (snapshot) => {
+        const pendingDocs = snapshot.docs.filter((d) => d.data().status === 'pending');
+        const requests: RequestWithProfile[] = await Promise.all(
+          pendingDocs.map(async (d) => {
+            const data = d.data() as ConnectRequest;
+            const req: RequestWithProfile = { ...data, id: d.id };
 
-          // Fetch sender profile
-          try {
-            const senderSnap = await getDoc(doc(db, 'students', data.from_id));
-            if (senderSnap.exists()) {
-              req.senderProfile = { id: senderSnap.id, ...senderSnap.data() } as StudentProfile;
+            try {
+              const senderSnap = await getDoc(doc(db, 'students', data.from_id));
+              if (senderSnap.exists()) {
+                req.senderProfile = { ...(senderSnap.data() as Omit<StudentProfile, 'id'>), id: senderSnap.id };
+              }
+            } catch {
+              // Continue if peer profile is unavailable
             }
-          } catch {
-            // Profile fetch failed — continue without it
-          }
 
-          return req;
-        })
-      );
-      setIncomingRequests(requests);
-      setLoading(false);
-    });
+            return req;
+          })
+        );
+        setIncomingRequests(requests);
+        setLoading(false);
+      },
+      (error) => {
+        setLoading(false);
+        handleFirestoreError(error, OperationType.LIST, 'connect_requests');
+      }
+    );
 
-    // Sent requests (where current user is the sender)
     const sentQuery = query(
       collection(db, 'connect_requests'),
-      where('from_id', '==', currentUserId),
-      where('status', '==', 'pending')
+      where('from_id', '==', currentUserId)
     );
 
-    const unsubSent = onSnapshot(sentQuery, async (snapshot) => {
-      const requests: RequestWithProfile[] = await Promise.all(
-        snapshot.docs.map(async (d) => {
-          const data = d.data() as ConnectRequest;
-          const req: RequestWithProfile = { ...data, id: d.id };
+    const unsubSent = onSnapshot(
+      sentQuery,
+      async (snapshot) => {
+        const pendingDocs = snapshot.docs.filter((d) => d.data().status === 'pending');
+        const requests: RequestWithProfile[] = await Promise.all(
+          pendingDocs.map(async (d) => {
+            const data = d.data() as ConnectRequest;
+            const req: RequestWithProfile = { ...data, id: d.id };
 
-          try {
-            const targetSnap = await getDoc(doc(db, 'students', data.to_id));
-            if (targetSnap.exists()) {
-              req.senderProfile = { id: targetSnap.id, ...targetSnap.data() } as StudentProfile;
+            try {
+              const targetSnap = await getDoc(doc(db, 'students', data.to_id));
+              if (targetSnap.exists()) {
+                req.senderProfile = { ...(targetSnap.data() as Omit<StudentProfile, 'id'>), id: targetSnap.id };
+              }
+            } catch {
+              // Continue if peer profile is unavailable
             }
-          } catch {
-            // Continue
-          }
 
-          return req;
-        })
-      );
-      setSentRequests(requests);
-    });
+            return req;
+          })
+        );
+        setSentRequests(requests);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'connect_requests');
+      }
+    );
 
     return () => {
       unsubIncoming();
@@ -99,24 +119,62 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
     };
   }, [currentUserId]);
 
-  const handleAccept = useCallback(async (requestId: string) => {
-    setHandlingId(requestId);
-    try {
-      const acceptFn = httpsCallable(functions, 'acceptConnectRequest');
-      await acceptFn({ request_id: requestId, action: 'accept' });
-      onRequestHandled?.();
-    } catch (e) {
-      console.error('Failed to accept request:', e);
-    } finally {
-      setHandlingId(null);
-    }
-  }, [onRequestHandled]);
+  const handleAccept = useCallback(
+    async (reqItem: RequestWithProfile) => {
+      setHandlingId(reqItem.id);
+      const matchId = `match_${[reqItem.from_id, reqItem.to_id].sort().join('_')}`;
+      const notifId = `notif_${reqItem.from_id}_${Date.now()}`;
+
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'connect_requests', reqItem.id), {
+          status: 'accepted',
+          updated_at: serverTimestamp(),
+        });
+        batch.set(doc(db, 'matches', matchId), {
+          student_a_id: reqItem.from_id,
+          student_b_id: reqItem.to_id,
+          college_id: reqItem.college_id || 'campus_default',
+          match_type: reqItem.match_type || 'friendship',
+          status: 'active',
+          matched_at: serverTimestamp(),
+          updated_at: serverTimestamp(),
+        });
+        batch.set(doc(db, 'notifications', notifId), {
+          user_id: reqItem.from_id,
+          type: 'new_match',
+          title: 'New connection match!',
+          body: 'Your connection request was accepted. Start chatting now.',
+          is_read: false,
+          created_at: serverTimestamp(),
+        });
+
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `matches/${matchId}`);
+        }
+        onRequestHandled?.();
+      } catch (e) {
+        console.error('Failed to accept request:', e);
+      } finally {
+        setHandlingId(null);
+      }
+    },
+    [onRequestHandled]
+  );
 
   const handleDecline = useCallback(async (requestId: string) => {
     setHandlingId(requestId);
     try {
-      const acceptFn = httpsCallable(functions, 'acceptConnectRequest');
-      await acceptFn({ request_id: requestId, action: 'decline' });
+      try {
+        await updateDoc(doc(db, 'connect_requests', requestId), {
+          status: 'declined',
+          updated_at: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `connect_requests/${requestId}`);
+      }
     } catch (e) {
       console.error('Failed to decline request:', e);
     } finally {
@@ -136,7 +194,6 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
         </div>
       </div>
 
-      {/* Tabs */}
       <div className="requests-tabs">
         <button
           className={`requests-tab ${activeTab === 'incoming' ? 'active' : ''}`}
@@ -189,7 +246,7 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
                 <div className="request-actions">
                   <button
                     className="request-accept"
-                    onClick={() => handleAccept(req.id)}
+                    onClick={() => handleAccept(req)}
                     disabled={handlingId === req.id}
                   >
                     {handlingId === req.id ? '…' : '✓ Accept'}

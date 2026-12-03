@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
-import { httpsCallable } from 'firebase/functions';
-import { functions } from '../services/firebase';
+import { doc, updateDoc } from 'firebase/firestore';
+import { db } from '../services/firebase';
+import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 
 export type NoticeItem = {
   id: string;
@@ -22,24 +23,27 @@ export function InboxView({ notices, onNoticesViewed }: InboxViewProps) {
     .map((n) => n.id)
     .join(',');
 
-  // Auto-mark notifications as read when viewed.
-  // Depend on the actual unread IDs rather than notices.length so a read-state
-  // change or a replacement notification is handled correctly.
   useEffect(() => {
     const unreadIds = unreadKey ? unreadKey.split(',') : [];
     if (unreadIds.length === 0) return;
 
     const markRead = async () => {
       try {
-        const markReadFn = httpsCallable(functions, 'markNotificationsRead');
-        await markReadFn({ notification_ids: unreadIds });
+        await Promise.all(
+          unreadIds.map(async (id) => {
+            try {
+              await updateDoc(doc(db, 'notifications', id), { is_read: true });
+            } catch (err) {
+              handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
+            }
+          })
+        );
         onNoticesViewed?.();
       } catch {
-        // Silent fail — not critical
+        // Non-critical if interrupted
       }
     };
 
-    // Delay slightly so the user actually sees the unread state.
     const timer = setTimeout(markRead, 2000);
     return () => clearTimeout(timer);
   }, [unreadKey, onNoticesViewed]);

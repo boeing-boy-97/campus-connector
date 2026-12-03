@@ -7,7 +7,7 @@
     "dev": "npx vite --port 3000",
     "build": "npx tsc && npx vite build",
     "preview": "npx vite preview",
-    "lint": "npx eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0"
+    "lint": "ESLINT_USE_FLAT_CONFIG=false ./node_modules/.bin/eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0"
   },
   "dependencies": {
     "react": "^18.3.0",

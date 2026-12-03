@@ -1,7 +1,7 @@
 {
   "name": "campus-connect",
   "version": "1.0.0",
-  "description": "Campus Connect \u2014 College-verified student social & networking app",
+  "description": "Campus Connect — College-verified student social & networking app",
   "private": true,
   "workspaces": [
     "apps/admin",
@@ -14,6 +14,7 @@
     "build:admin": "cd apps/admin && npm run build",
     "build:student": "npm --prefix apps/student run build",
     "build": "npm run build:functions && npm run build:admin && npm run build:student",
+    "dev": "npm run dev --workspace=apps/student",
     "dev:admin": "cd apps/admin && npm run dev",
     "dev:functions": "cd backend/functions && npm run serve",
     "emulator": "firebase emulators:start",
@@ -22,7 +23,7 @@
     "deploy:rules": "firebase deploy --only firestore:rules,storage:rules",
     "deploy:admin": "firebase deploy --only hosting",
     "test:functions": "cd backend/functions && npm test",
-    "test:rules": "echo \"No Firestore rules tests defined yet \u2014 see https://firebase.google.com/docs/rules/unit-tests\"",
+    "test:rules": "echo \"No Firestore rules tests defined yet — see https://firebase.google.com/docs/rules/unit-tests\"",
     "lint:student": "npm --prefix apps/student run lint && npm --prefix apps/student run test:errors",
     "lint": "npm --prefix apps/admin run lint && npm --prefix backend/functions run lint && npm run lint:student",
     "seed": "cd scripts/seed-data && npx ts-node seed.ts",
@@ -30,6 +31,9 @@
     "test": "npm run test:functions && npm run test:student"
   },
   "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@types/cors": "^2.8.19",
+    "eslint": "^10.16.0",
     "firebase-tools": "^13.0.0",
     "typescript": "^5.4.0"
   },
