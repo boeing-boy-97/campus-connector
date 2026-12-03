@@ -14,7 +14,7 @@ import appletConfig from '../../../../firebase-applet-config.json';
 
 const firebaseConfig = {
   apiKey: appletConfig.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '',
-  authDomain: appletConfig.authDomain || import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  authDomain: 'campus-connector-student.vercel.app',
   projectId: appletConfig.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
   storageBucket: appletConfig.storageBucket || import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
   messagingSenderId:

@@ -4,6 +4,14 @@
   "outputDirectory": "dist",
   "framework": "vite",
   "rewrites": [
+    {
+      "source": "/__/auth/(.*)",
+      "destination": "https://gen-lang-client-0791330230.firebaseapp.com/__/auth/$1"
+    },
+    {
+      "source": "/__/firebase/init.json",
+      "destination": "https://gen-lang-client-0791330230.firebaseapp.com/__/firebase/init.json"
+    },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "headers": [
