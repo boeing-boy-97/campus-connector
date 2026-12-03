@@ -253,7 +253,7 @@ service cloud.firestore {
         (resource.data.is_active == true && resource.data.is_profile_complete == true)
       );
 
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(studentId)
         && isOwner(studentId)
         && isValidStudent(incoming())
@@ -262,7 +262,7 @@ service cloud.firestore {
         && incoming().created_at == request.time
         && incoming().updated_at == request.time;
 
-      allow update: if isVerifiedUser() && isValidId(studentId) && isValidStudent(incoming()) && (
+      allow update: if isSignedIn() && isValidId(studentId) && isValidStudent(incoming()) && (
         isAdmin() ||
         (
           isOwner(studentId)
@@ -284,7 +284,7 @@ service cloud.firestore {
       match /private/{docId} {
         allow get: if isSignedIn() && isValidId(studentId) && isValidId(docId) && (isOwner(studentId) || isAdmin());
         allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isValidId(studentId)
           && isValidId(docId)
           && isOwner(studentId)
@@ -292,7 +292,7 @@ service cloud.firestore {
           && incoming().uid == request.auth.uid
           && incoming().consent_given_at == request.time
           && incoming().updated_at == request.time;
-        allow update: if isVerifiedUser() && isValidId(studentId) && isValidId(docId) && isValidStudentPrivate(incoming()) && (
+        allow update: if isSignedIn() && isValidId(studentId) && isValidId(docId) && isValidStudentPrivate(incoming()) && (
           isAdmin() ||
           (
             isOwner(studentId)
@@ -311,17 +311,16 @@ service cloud.firestore {
     match /verification_requests/{requestId} {
       allow get: if isSignedIn() && isValidId(requestId) && (isAdmin() || existing().student_id == request.auth.uid);
       allow list: if isSignedIn() && (isAdmin() || resource.data.student_id == request.auth.uid);
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(requestId)
         && isValidVerificationRequest(incoming())
         && incoming().student_id == request.auth.uid
         && incoming().review_status == 'pending'
         && incoming().submitted_at == request.time
         && exists(/databases/$(database)/documents/students/$(request.auth.uid));
-      allow update: if isVerifiedUser()
+      allow update: if isAdmin()
         && isValidId(requestId)
         && isValidVerificationRequest(incoming())
-        && isAdmin()
         && existing().review_status == 'pending'
         && incoming().student_id == existing().student_id
         && incoming().submitted_at == existing().submitted_at
@@ -336,7 +335,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         resource.data.from_id == request.auth.uid || resource.data.to_id == request.auth.uid
       );
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(requestId)
         && isValidConnectRequest(incoming())
         && incoming().from_id == request.auth.uid
@@ -345,7 +344,7 @@ service cloud.firestore {
         && incoming().created_at == request.time
         && incoming().updated_at == request.time
         && exists(/databases/$(database)/documents/students/$(incoming().to_id));
-      allow update: if isVerifiedUser() && isValidId(requestId) && isValidConnectRequest(incoming()) && (
+      allow update: if isSignedIn() && isValidId(requestId) && isValidConnectRequest(incoming()) && (
         isAdmin() ||
         (
           existing().to_id == request.auth.uid
@@ -372,7 +371,7 @@ service cloud.firestore {
         resource.data.student_a_id == request.auth.uid ||
         resource.data.student_b_id == request.auth.uid
       );
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(matchId)
         && isValidMatch(incoming())
         && (incoming().student_a_id == request.auth.uid || incoming().student_b_id == request.auth.uid)
@@ -382,7 +381,7 @@ service cloud.firestore {
         && incoming().updated_at == request.time
         && exists(/databases/$(database)/documents/students/$(incoming().student_a_id))
         && exists(/databases/$(database)/documents/students/$(incoming().student_b_id));
-      allow update: if isVerifiedUser() && isValidId(matchId) && isValidMatch(incoming()) && (
+      allow update: if isSignedIn() && isValidId(matchId) && isValidMatch(incoming()) && (
         isAdmin() ||
         (
           existing().status == 'active'
@@ -413,7 +412,7 @@ service cloud.firestore {
         resource.data.sender_id == request.auth.uid ||
         request.auth.uid in resource.data.participants
       );
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(messageId)
         && isValidMessage(incoming())
         && incoming().sender_id == request.auth.uid
@@ -426,7 +425,7 @@ service cloud.firestore {
           get(/databases/$(database)/documents/matches/$(incoming().match_id)).data.student_a_id == request.auth.uid ||
           get(/databases/$(database)/documents/matches/$(incoming().match_id)).data.student_b_id == request.auth.uid
         );
-      allow update: if isVerifiedUser() && isValidId(messageId) && isValidMessage(incoming()) && (
+      allow update: if isSignedIn() && isValidId(messageId) && isValidMessage(incoming()) && (
         isAdmin() ||
         (
           existing().sender_id != request.auth.uid
@@ -447,7 +446,7 @@ service cloud.firestore {
     match /reports/{reportId} {
       allow get: if isSignedIn() && isValidId(reportId) && (isAdmin() || existing().reporter_id == request.auth.uid);
       allow list: if isSignedIn() && (isAdmin() || resource.data.reporter_id == request.auth.uid);
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(reportId)
         && isValidReport(incoming())
         && incoming().reporter_id == request.auth.uid
@@ -456,10 +455,9 @@ service cloud.firestore {
         && incoming().created_at == request.time
         && incoming().updated_at == request.time
         && exists(/databases/$(database)/documents/students/$(incoming().reported_id));
-      allow update: if isVerifiedUser()
+      allow update: if isAdmin()
         && isValidId(reportId)
         && isValidReport(incoming())
-        && isAdmin()
         && incoming().reporter_id == existing().reporter_id
         && incoming().reported_id == existing().reported_id
         && incoming().created_at == existing().created_at
@@ -475,7 +473,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         resource.data.blocker_id == request.auth.uid || resource.data.blocked_id == request.auth.uid
       );
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(blockId)
         && isValidBlock(incoming())
         && incoming().blocker_id == request.auth.uid
@@ -489,13 +487,13 @@ service cloud.firestore {
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isValidId(notificationId) && (existing().user_id == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && resource.data.user_id == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(notificationId)
         && isValidNotification(incoming())
         && incoming().is_read == false
         && incoming().created_at == request.time
         && exists(/databases/$(database)/documents/students/$(incoming().user_id));
-      allow update: if isVerifiedUser() && isValidId(notificationId) && isValidNotification(incoming()) && (
+      allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) && (
         isAdmin() ||
         (
           existing().user_id == request.auth.uid

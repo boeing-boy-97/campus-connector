@@ -46,11 +46,9 @@ export const CollegeService = {
       return { ...(snap.docs[0].data() as College), id: snap.docs[0].id };
     }
 
-    // Testing mode: allow any email domain (user requested "allow_all" for testing)
-    // Set via Cloud Functions env vars: ALLOW_ANY_EMAIL_DOMAIN=true
-    // NEVER enable in production unless you intentionally want open signup.
-    if (process.env.ALLOW_ANY_EMAIL_DOMAIN === 'true') {
-      log.warn(`[TEST MODE] No approved college for domain ${domain} — using synthetic fallback because ALLOW_ANY_EMAIL_DOMAIN=true`);
+    // Open signup mode: allow any email domain unless explicitly disabled with ALLOW_ANY_EMAIL_DOMAIN=false
+    if (process.env.ALLOW_ANY_EMAIL_DOMAIN !== 'false') {
+      log.info(`No approved college for domain ${domain} — provisioning fallback college entry`);
       // Try to find or create a generic test college doc for this domain
       const fallbackId = `test_${domain.replace(/[^a-z0-9]/g, '_')}`;
       const fallbackRef = db.collection(COLLECTIONS.COLLEGES).doc(fallbackId);

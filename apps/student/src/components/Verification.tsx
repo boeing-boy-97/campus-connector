@@ -5,6 +5,7 @@ import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { auth, db, storage } from '../services/firebase';
 import { formatErrorMessage } from '../utils/errors';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
+import { MATCH_TYPES, sanitizeCollegeId } from '../utils/campus';
 
 export type StudentProfile = {
   id: string;
@@ -29,11 +30,11 @@ interface VerificationProps {
   onProfileUpdated?: () => void;
 }
 
-function sanitizeCollegeId(email: string | null | undefined): string {
-  const domain = email?.split('@')[1]?.toLowerCase() ?? '';
-  const sanitized = domain.replace(/[^a-zA-Z0-9_-]/g, '_');
-  return sanitized.slice(0, 128) || 'campus_default';
-}
+const ONBOARDING_INTENTS = MATCH_TYPES.map((t) => ({
+  key: t.id,
+  label: t.label,
+  defaultChecked: t.id === 'friendship' || t.id === 'study',
+}));
 
 export function Verification({ profile, onProfileUpdated }: VerificationProps) {
   const [busy, setBusy] = useState(false);
@@ -65,6 +66,11 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
       .filter(Boolean)
       .slice(0, 20);
 
+    const intentFlags: Record<string, boolean> = {};
+    for (const item of ONBOARDING_INTENTS) {
+      intentFlags[item.key] = form.get(`intent_${item.key}`) === 'on';
+    }
+
     if (fullName.length < 2 || branch.length < 2 || bio.length < 1) {
       setError('Please complete all required profile fields.');
       return;
@@ -92,13 +98,7 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
         gender,
         interests,
         profile_photos: currentUser.photoURL ? [currentUser.photoURL] : [],
-        intent_flags: {
-          dating: false,
-          friendship: true,
-          study: true,
-          hackathon: false,
-          project: false,
-        },
+        intent_flags: intentFlags,
         verification_status: 'pending',
         is_active: true,
         is_profile_complete: true,
@@ -234,7 +234,24 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
               <option value="6">Year 6</option>
             </select>
           </label>
-          <label>
+          <div className="full-span" style={{ marginBottom: 16 }}>
+            <span style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#2c3a33' }}>
+              Connection intents
+            </span>
+            <div className="intent-grid">
+              {ONBOARDING_INTENTS.map((item) => (
+                <label className="intent-option" key={item.key}>
+                  <input
+                    type="checkbox"
+                    name={`intent_${item.key}`}
+                    defaultChecked={item.defaultChecked}
+                  />
+                  <span>{item.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+          <label className="full-span">
             About you
             <textarea
               name="bio"
@@ -244,7 +261,7 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
               placeholder="What are you looking to build, learn, or explore on campus?"
             />
           </label>
-          <label>
+          <label className="full-span">
             Interests
             <input name="interests" required placeholder="Coding, photography, startups (comma separated)" />
           </label>
@@ -271,7 +288,7 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
       </p>
 
       <form className="profile-form" onSubmit={uploadVerification}>
-        <label>
+        <label className="full-span">
           Student ID or Uniform Photo
           <input
             type="file"

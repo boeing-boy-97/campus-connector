@@ -7,6 +7,7 @@ import {
   doc,
   getDoc,
   serverTimestamp,
+  setDoc,
   updateDoc,
   writeBatch,
   Timestamp,
@@ -32,30 +33,55 @@ export interface Message {
 interface ChatViewProps {
   matchId: string;
   currentUserId: string;
+  currentUserCollegeId?: string;
   onBack: () => void;
+  onToast?: (msg: string) => void;
 }
 
-export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
+const REPORT_REASONS = [
+  { value: 'Harassment or abusive behavior', label: 'Harassment or abusive behavior' },
+  { value: 'Spam or solicitation', label: 'Spam or solicitation' },
+  { value: 'Fake or impersonating profile', label: 'Fake or impersonating profile' },
+  { value: 'Inappropriate content', label: 'Inappropriate content' },
+  { value: 'Other safety concern', label: 'Other safety concern' },
+];
+
+function sanitizeDocId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+export function ChatView({
+  matchId,
+  currentUserId,
+  currentUserCollegeId = 'campus_default',
+  onBack,
+  onToast,
+}: ChatViewProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [participants, setParticipants] = useState<string[]>([]);
+  const [matchStatus, setMatchStatus] = useState<string>('active');
+  const [matchType, setMatchType] = useState<string>('');
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [otherUser, setOtherUser] = useState<StudentProfile | null>(null);
   const [loadedMatchId, setLoadedMatchId] = useState<string | null>(null);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [activeModal, setActiveModal] = useState<'profile' | 'unmatch' | 'block' | 'report' | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [reportReason, setReportReason] = useState(REPORT_REASONS[0].value);
+  const [reportDescription, setReportDescription] = useState('');
+
   const loading = loadedMatchId !== matchId;
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const menuWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const fetchOtherUser = async () => {
-      try {
-        let matchSnap;
-        try {
-          matchSnap = await getDoc(doc(db, 'matches', matchId));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.GET, `matches/${matchId}`);
-        }
+    const unsubMatch = onSnapshot(
+      doc(db, 'matches', matchId),
+      async (matchSnap) => {
         if (!matchSnap.exists()) return;
         const matchData = matchSnap.data();
         const aId = String(matchData.student_a_id || '');
@@ -63,6 +89,9 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
         if (aId && bId) {
           setParticipants([aId, bId]);
         }
+        setMatchStatus(String(matchData.status || 'active'));
+        setMatchType(String(matchData.match_type || ''));
+
         const otherId = aId === currentUserId ? bId : aId;
         if (!otherId) return;
         try {
@@ -73,12 +102,32 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
         } catch (err) {
           handleFirestoreError(err, OperationType.GET, `students/${otherId}`);
         }
-      } catch (e) {
-        console.error('Failed to load other user:', e);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, `matches/${matchId}`);
+      }
+    );
+
+    return () => unsubMatch();
+  }, [matchId, currentUserId]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
       }
     };
-    void fetchOtherUser();
-  }, [matchId, currentUserId]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
 
   const markMessagesRead = useCallback(
     async (unreadMsgs: Message[]) => {
@@ -141,7 +190,7 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
 
   const handleSend = async () => {
     const text = inputText.trim().slice(0, 2000);
-    if (!text || sending) return;
+    if (!text || sending || matchStatus !== 'active') return;
 
     setSending(true);
     setInputText('');
@@ -187,8 +236,100 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
     } catch (e) {
       console.error('Failed to send message:', e);
       setInputText(text);
+      onToast?.('Could not send message. Please try again.');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleUnmatch = async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
+    try {
+      try {
+        await updateDoc(doc(db, 'matches', matchId), {
+          status: 'unmatched',
+          updated_at: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `matches/${matchId}`);
+      }
+      setActiveModal(null);
+      onToast?.(`Unmatched with ${otherUser?.full_name ?? 'connection'}.`);
+      onBack();
+    } catch {
+      onToast?.('Could not unmatch right now.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleBlockUser = async () => {
+    const otherId = otherUser?.id ?? participants.find((p) => p !== currentUserId);
+    if (!otherId || actionBusy) return;
+    setActionBusy(true);
+    const blockId = sanitizeDocId(`blk_${currentUserId}_${otherId}`);
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'blocks', blockId), {
+        blocker_id: currentUserId,
+        blocked_id: otherId,
+        created_at: serverTimestamp(),
+      });
+      if (matchStatus === 'active') {
+        batch.update(doc(db, 'matches', matchId), {
+          status: 'unmatched',
+          updated_at: serverTimestamp(),
+        });
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `blocks/${blockId}`);
+      }
+      setActiveModal(null);
+      onToast?.(`${otherUser?.full_name ?? 'User'} has been blocked.`);
+      onBack();
+    } catch {
+      onToast?.('Could not block user right now.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleSubmitReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const otherId = otherUser?.id ?? participants.find((p) => p !== currentUserId);
+    if (!otherId || actionBusy) return;
+    setActionBusy(true);
+    const reportId = sanitizeDocId(`rep_${currentUserId}_${otherId}_${Date.now()}`);
+    const trimmedDesc = reportDescription.trim().slice(0, 1000);
+    const payload: Record<string, unknown> = {
+      reporter_id: currentUserId,
+      reported_id: otherId,
+      college_id: otherUser?.college_id || currentUserCollegeId || 'campus_default',
+      reason: reportReason.slice(0, 100),
+      status: 'pending',
+      created_at: serverTimestamp(),
+      updated_at: serverTimestamp(),
+    };
+    if (trimmedDesc) {
+      payload.description = trimmedDesc;
+    }
+
+    try {
+      try {
+        await setDoc(doc(db, 'reports', reportId), payload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `reports/${reportId}`);
+      }
+      setActiveModal(null);
+      setReportDescription('');
+      onToast?.('Report submitted for moderation review.');
+    } catch {
+      onToast?.('Could not submit report right now.');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -229,6 +370,12 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
     }
   });
 
+  const activeIntents = otherUser?.intent_flags
+    ? Object.entries(otherUser.intent_flags)
+        .filter(([, enabled]) => enabled)
+        .map(([k]) => k.charAt(0).toUpperCase() + k.slice(1))
+    : [];
+
   return (
     <section className="chat-view">
       <div className="chat-header">
@@ -238,15 +385,75 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
         <Avatar student={otherUser ?? undefined} size="small" />
         <div className="chat-header-info">
           <h2>{otherUser?.full_name ?? 'Campus connection'}</h2>
-          <p>{otherUser?.branch}{otherUser?.year ? ` · Year ${otherUser.year}` : ''}</p>
+          <p>
+            {otherUser?.branch}
+            {otherUser?.year ? ` · Year ${otherUser.year}` : ''}
+            {matchType ? ` · ${matchType.charAt(0).toUpperCase() + matchType.slice(1)}` : ''}
+          </p>
         </div>
-        <button
-          className="icon-button chat-more"
-          aria-label="More options"
-          title="More options"
-        >
-          ⋯
-        </button>
+
+        <div className="chat-header-menu-wrap" ref={menuWrapRef}>
+          <button
+            type="button"
+            className="icon-button chat-more"
+            aria-label="Conversation options"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+            onClick={() => setMenuOpen((prev) => !prev)}
+          >
+            ⋯
+          </button>
+
+          {menuOpen && (
+            <div className="chat-dropdown" role="menu">
+              {otherUser && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setActiveModal('profile');
+                  }}
+                >
+                  View profile
+                </button>
+              )}
+              {matchStatus === 'active' && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setActiveModal('unmatch');
+                  }}
+                >
+                  Unmatch
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setActiveModal('report');
+                }}
+              >
+                Report user
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="danger"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setActiveModal('block');
+                }}
+              >
+                Block user
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="chat-messages" ref={messagesContainerRef}>
@@ -301,28 +508,276 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
         )}
       </div>
 
-      <div className="chat-input-bar">
-        <input
-          ref={inputRef}
-          type="text"
-          value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="Type a message…"
-          disabled={sending}
-          maxLength={2000}
-          className="chat-input"
-          aria-label="Message input"
-        />
-        <button
-          className="chat-send-btn"
-          onClick={handleSend}
-          disabled={!inputText.trim() || sending}
-          aria-label="Send message"
+      {matchStatus !== 'active' ? (
+        <div className="chat-status-banner">
+          This connection is no longer active. You can still view earlier messages or go back.
+        </div>
+      ) : (
+        <div className="chat-input-bar">
+          <input
+            ref={inputRef}
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Type a message…"
+            disabled={sending}
+            maxLength={2000}
+            className="chat-input"
+            aria-label="Message input"
+          />
+          <button
+            className="chat-send-btn"
+            onClick={handleSend}
+            disabled={!inputText.trim() || sending}
+            aria-label="Send message"
+          >
+            {sending ? '…' : '→'}
+          </button>
+        </div>
+      )}
+
+      {activeModal === 'profile' && otherUser && (
+        <div
+          className="app-modal-overlay"
+          onMouseDown={(e) => e.target === e.currentTarget && setActiveModal(null)}
         >
-          {sending ? '…' : '→'}
-        </button>
-      </div>
+          <div className="app-modal-panel" role="dialog" aria-modal="true" aria-labelledby="chat-peer-name">
+            <div className="app-modal-head">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                <Avatar student={otherUser} size="normal" />
+                <div>
+                  <span className={`verified ${otherUser.verification_status === 'approved' ? '' : 'is-pending'}`}>
+                    {otherUser.verification_status === 'approved' ? '✓ VERIFIED STUDENT' : 'CAMPUS PEER'}
+                  </span>
+                  <h2 id="chat-peer-name">{otherUser.full_name}</h2>
+                  <p style={{ margin: 0, color: '#68736d', fontSize: 13 }}>
+                    {otherUser.branch}
+                    {otherUser.year ? ` · Year ${otherUser.year}` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="app-modal-close"
+                onClick={() => setActiveModal(null)}
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gap: 14 }}>
+              <div>
+                <p className="eyebrow">ABOUT</p>
+                <p style={{ margin: 0, color: '#394640', lineHeight: 1.6 }}>{otherUser.bio}</p>
+              </div>
+              {activeIntents.length > 0 && (
+                <div>
+                  <p className="eyebrow">OPEN TO</p>
+                  <p style={{ margin: 0, color: '#394640', fontSize: 14 }}>
+                    {activeIntents.join(' · ')}
+                  </p>
+                </div>
+              )}
+              {otherUser.interests && otherUser.interests.length > 0 && (
+                <div>
+                  <p className="eyebrow">INTERESTS & SKILLS</p>
+                  <div className="tags" style={{ margin: '6px 0 0' }}>
+                    {otherUser.interests.map((tag) => (
+                      <span key={tag}>{tag}</span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="app-modal-actions">
+              <button type="button" className="secondary" onClick={() => setActiveModal(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === 'unmatch' && (
+        <div
+          className="app-modal-overlay"
+          onMouseDown={(e) => e.target === e.currentTarget && !actionBusy && setActiveModal(null)}
+        >
+          <div className="app-modal-panel" role="dialog" aria-modal="true" aria-labelledby="unmatch-title">
+            <div className="app-modal-head">
+              <div>
+                <p className="eyebrow">CONNECTION</p>
+                <h2 id="unmatch-title">Unmatch with {otherUser?.full_name ?? 'this peer'}?</h2>
+              </div>
+              <button
+                type="button"
+                className="app-modal-close"
+                onClick={() => !actionBusy && setActiveModal(null)}
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
+            <p style={{ margin: 0, color: '#46534c', lineHeight: 1.6 }}>
+              This will end your match and remove this conversation from your active connections.
+            </p>
+            <div className="app-modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setActiveModal(null)}
+                disabled={actionBusy}
+              >
+                Keep match
+              </button>
+              <button
+                type="button"
+                className="delete-account-btn"
+                onClick={handleUnmatch}
+                disabled={actionBusy}
+              >
+                {actionBusy ? 'Updating…' : 'Confirm unmatch'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === 'block' && (
+        <div
+          className="app-modal-overlay"
+          onMouseDown={(e) => e.target === e.currentTarget && !actionBusy && setActiveModal(null)}
+        >
+          <div className="app-modal-panel" role="dialog" aria-modal="true" aria-labelledby="block-title">
+            <div className="app-modal-head">
+              <div>
+                <p className="eyebrow" style={{ color: '#b42318' }}>SAFETY</p>
+                <h2 id="block-title">Block {otherUser?.full_name ?? 'this user'}?</h2>
+              </div>
+              <button
+                type="button"
+                className="app-modal-close"
+                onClick={() => !actionBusy && setActiveModal(null)}
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
+            <p style={{ margin: 0, color: '#46534c', lineHeight: 1.6 }}>
+              Blocking immediately ends this match and hides each other from Discover and Connections. You can manage blocked users anytime in Profile Settings.
+            </p>
+            <div className="app-modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setActiveModal(null)}
+                disabled={actionBusy}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="delete-account-btn"
+                onClick={handleBlockUser}
+                disabled={actionBusy}
+              >
+                {actionBusy ? 'Blocking…' : 'Block user'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === 'report' && (
+        <div
+          className="app-modal-overlay"
+          onMouseDown={(e) => e.target === e.currentTarget && !actionBusy && setActiveModal(null)}
+        >
+          <div className="app-modal-panel" role="dialog" aria-modal="true" aria-labelledby="report-title">
+            <div className="app-modal-head">
+              <div>
+                <p className="eyebrow" style={{ color: '#b42318' }}>MODERATION</p>
+                <h2 id="report-title">Report {otherUser?.full_name ?? 'user'}</h2>
+              </div>
+              <button
+                type="button"
+                className="app-modal-close"
+                onClick={() => !actionBusy && setActiveModal(null)}
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
+            <form onSubmit={handleSubmitReport}>
+              <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#2c3a33', marginBottom: 14 }}>
+                Reason
+                <select
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  style={{
+                    display: 'block',
+                    width: '100%',
+                    marginTop: 8,
+                    padding: '11px 14px',
+                    borderRadius: 12,
+                    border: '1px solid #d4d8d0',
+                    background: '#fff',
+                    fontSize: 14,
+                  }}
+                >
+                  {REPORT_REASONS.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#2c3a33' }}>
+                Additional details (optional)
+                <textarea
+                  value={reportDescription}
+                  onChange={(e) => setReportDescription(e.target.value)}
+                  maxLength={1000}
+                  rows={4}
+                  placeholder="Share context so campus moderators can review quickly…"
+                  style={{
+                    display: 'block',
+                    width: '100%',
+                    marginTop: 8,
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    border: '1px solid #d4d8d0',
+                    fontSize: 14,
+                    resize: 'vertical',
+                  }}
+                />
+              </label>
+
+              <div className="app-modal-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setActiveModal(null)}
+                  disabled={actionBusy}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="delete-account-btn"
+                  disabled={actionBusy}
+                >
+                  {actionBusy ? 'Submitting…' : 'Submit report'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

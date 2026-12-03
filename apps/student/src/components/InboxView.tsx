@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { doc, updateDoc } from 'firebase/firestore';
+import { useEffect, useState } from 'react';
+import { deleteDoc, doc, updateDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 
@@ -15,22 +15,24 @@ export type NoticeItem = {
 interface InboxViewProps {
   notices: NoticeItem[];
   onNoticesViewed?: () => void;
+  onToast?: (msg: string) => void;
 }
 
-export function InboxView({ notices, onNoticesViewed }: InboxViewProps) {
-  const unreadKey = notices
-    .filter((n) => !n.is_read)
-    .map((n) => n.id)
-    .join(',');
+export function InboxView({ notices, onNoticesViewed, onToast }: InboxViewProps) {
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [markingAll, setMarkingAll] = useState(false);
+
+  const unreadIds = notices.filter((n) => !n.is_read).map((n) => n.id);
+  const unreadKey = unreadIds.join(',');
 
   useEffect(() => {
-    const unreadIds = unreadKey ? unreadKey.split(',') : [];
-    if (unreadIds.length === 0) return;
+    const ids = unreadKey ? unreadKey.split(',') : [];
+    if (ids.length === 0) return;
 
     const markRead = async () => {
       try {
         await Promise.all(
-          unreadIds.map(async (id) => {
+          ids.map(async (id) => {
             try {
               await updateDoc(doc(db, 'notifications', id), { is_read: true });
             } catch (err) {
@@ -47,6 +49,44 @@ export function InboxView({ notices, onNoticesViewed }: InboxViewProps) {
     const timer = setTimeout(markRead, 2000);
     return () => clearTimeout(timer);
   }, [unreadKey, onNoticesViewed]);
+
+  const handleMarkAllRead = async () => {
+    if (unreadIds.length === 0 || markingAll) return;
+    setMarkingAll(true);
+    try {
+      const batch = writeBatch(db);
+      for (const id of unreadIds) {
+        batch.update(doc(db, 'notifications', id), { is_read: true });
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, 'notifications');
+      }
+      onNoticesViewed?.();
+      onToast?.('All notifications marked as read.');
+    } catch {
+      onToast?.('Could not mark notifications as read.');
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
+  const handleDismiss = async (id: string) => {
+    if (busyId) return;
+    setBusyId(id);
+    try {
+      try {
+        await deleteDoc(doc(db, 'notifications', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `notifications/${id}`);
+      }
+    } catch {
+      onToast?.('Could not dismiss notification.');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const formatTimestamp = (ts: unknown): string => {
     if (!ts) return '';
@@ -87,6 +127,18 @@ export function InboxView({ notices, onNoticesViewed }: InboxViewProps) {
           <h1>Inbox & Notifications</h1>
           <p>Requests, connection matches, and campus announcements.</p>
         </div>
+        {unreadIds.length > 0 && (
+          <div className="section-actions">
+            <button
+              type="button"
+              className="secondary"
+              onClick={handleMarkAllRead}
+              disabled={markingAll}
+            >
+              {markingAll ? 'Updating…' : 'Mark all read'}
+            </button>
+          </div>
+        )}
       </div>
 
       {notices.length > 0 ? (
@@ -101,6 +153,16 @@ export function InboxView({ notices, onNoticesViewed }: InboxViewProps) {
                 <p>{n.body}</p>
                 <span className="notice-time">{formatTimestamp(n.created_at)}</span>
               </div>
+              <button
+                type="button"
+                className="notice-dismiss"
+                onClick={() => handleDismiss(n.id)}
+                disabled={busyId === n.id}
+                aria-label="Dismiss notification"
+                title="Dismiss"
+              >
+                ×
+              </button>
             </article>
           ))}
         </div>

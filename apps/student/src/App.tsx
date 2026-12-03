@@ -18,6 +18,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { Verification } from './components/Verification';
 import type { StudentProfile } from './components/Verification';
 import { DiscoverView } from './components/DiscoverView';
+import type { MatchType } from './utils/campus';
 import { ConnectionsView, type MatchItem } from './components/ConnectionsView';
 import { ChatView } from './components/ChatView';
 import { RequestsView } from './components/RequestsView';
@@ -70,6 +71,9 @@ function AppMain() {
   const [rawCards, setRawCards] = useState<StudentProfile[]>([]);
   const [matchesA, setMatchesA] = useState<MatchItem[]>([]);
   const [matchesB, setMatchesB] = useState<MatchItem[]>([]);
+  const [pendingSentIds, setPendingSentIds] = useState<string[]>([]);
+  const [blockedByMe, setBlockedByMe] = useState<string[]>([]);
+  const [blockedMe, setBlockedMe] = useState<string[]>([]);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const [cardsLoading, setCardsLoading] = useState(false);
@@ -154,6 +158,9 @@ function AppMain() {
         setRawCards([]);
         setMatchesA([]);
         setMatchesB([]);
+        setPendingSentIds([]);
+        setBlockedByMe([]);
+        setBlockedMe([]);
         setNotices([]);
         setPendingRequestCount(0);
       }
@@ -170,7 +177,11 @@ function AppMain() {
     return Array.from(byId.values());
   }, [matchesA, matchesB]);
 
-  // Real-time Firestore subscriptions for matches, notifications, and connect requests
+  const blockedUserIds = useMemo(() => {
+    return new Set([...blockedByMe, ...blockedMe]);
+  }, [blockedByMe, blockedMe]);
+
+  // Real-time Firestore subscriptions for matches, notifications, requests, and blocks
   useEffect(() => {
     if (!user) return;
 
@@ -246,11 +257,50 @@ function AppMain() {
       }
     );
 
+    const sentQuery = query(collection(db, 'connect_requests'), where('from_id', '==', user.uid));
+    const unsubSent = onSnapshot(
+      sentQuery,
+      (snapshot) => {
+        const ids = snapshot.docs
+          .filter((d) => d.data().status === 'pending')
+          .map((d) => String(d.data().to_id));
+        setPendingSentIds(ids);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'connect_requests');
+      }
+    );
+
+    const blocksOutQuery = query(collection(db, 'blocks'), where('blocker_id', '==', user.uid));
+    const unsubBlocksOut = onSnapshot(
+      blocksOutQuery,
+      (snapshot) => {
+        setBlockedByMe(snapshot.docs.map((d) => String(d.data().blocked_id)));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'blocks');
+      }
+    );
+
+    const blocksInQuery = query(collection(db, 'blocks'), where('blocked_id', '==', user.uid));
+    const unsubBlocksIn = onSnapshot(
+      blocksInQuery,
+      (snapshot) => {
+        setBlockedMe(snapshot.docs.map((d) => String(d.data().blocker_id)));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'blocks');
+      }
+    );
+
     return () => {
       unsubMatchesA();
       unsubMatchesB();
       unsubNotices();
       unsubRequests();
+      unsubSent();
+      unsubBlocksOut();
+      unsubBlocksIn();
     };
   }, [user]);
 
@@ -261,7 +311,7 @@ function AppMain() {
       collection(db, 'students'),
       where('is_active', '==', true),
       where('is_profile_complete', '==', true),
-      limit(40)
+      limit(50)
     );
     let snap;
     try {
@@ -311,30 +361,46 @@ function AppMain() {
 
   const cards = useMemo(() => {
     const matchedIds = new Set(matches.map((m) => m.otherId));
-    return rawCards.filter((s) => !matchedIds.has(s.id)).slice(0, 20);
-  }, [rawCards, matches]);
+    const sentIds = new Set(pendingSentIds);
+    return rawCards
+      .filter((s) => !matchedIds.has(s.id) && !sentIds.has(s.id) && !blockedUserIds.has(s.id))
+      .slice(0, 30);
+  }, [rawCards, matches, pendingSentIds, blockedUserIds]);
 
   // Send connection request directly via Firestore
-  const handleConnect = async (student: StudentProfile) => {
+  const handleConnect = async (
+    student: StudentProfile,
+    matchType: MatchType = 'friendship',
+    message?: string
+  ) => {
     if (!user || !profile) return;
     const requestId = `req_${user.uid}_${student.id}_${Date.now()}`;
     const notifId = `notif_${student.id}_${Date.now()}`;
+    const trimmedMessage = message?.trim().slice(0, 200);
+
+    const requestPayload: Record<string, unknown> = {
+      from_id: user.uid,
+      to_id: student.id,
+      college_id: profile.college_id || 'campus_default',
+      match_type: matchType,
+      status: 'pending',
+      created_at: serverTimestamp(),
+      updated_at: serverTimestamp(),
+    };
+    if (trimmedMessage) {
+      requestPayload.message = trimmedMessage;
+    }
+
     try {
       const batch = writeBatch(db);
-      batch.set(doc(db, 'connect_requests', requestId), {
-        from_id: user.uid,
-        to_id: student.id,
-        college_id: profile.college_id || 'campus_default',
-        match_type: 'friendship',
-        status: 'pending',
-        created_at: serverTimestamp(),
-        updated_at: serverTimestamp(),
-      });
+      batch.set(doc(db, 'connect_requests', requestId), requestPayload);
       batch.set(doc(db, 'notifications', notifId), {
         user_id: student.id,
         type: 'connect_request',
-        title: 'New connection request',
-        body: `${profile.full_name} wants to connect with you.`,
+        title: `New ${matchType} request`,
+        body: trimmedMessage
+          ? `${profile.full_name}: "${trimmedMessage.slice(0, 120)}"`
+          : `${profile.full_name} wants to connect with you.`,
         is_read: false,
         created_at: serverTimestamp(),
       });
@@ -347,6 +413,7 @@ function AppMain() {
       showToast(`Connection request sent to ${student.full_name}.`);
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Could not send connection request.');
+      throw e;
     }
   };
 
@@ -372,7 +439,10 @@ function AppMain() {
     setShowMobileMenu(false);
   };
 
-  const activeMatches = useMemo(() => matches.filter((x) => x.status === 'active'), [matches]);
+  const activeMatches = useMemo(
+    () => matches.filter((x) => x.status === 'active' && !blockedUserIds.has(x.otherId)),
+    [matches, blockedUserIds]
+  );
   const unreadCount = useMemo(() => notices.filter((x) => !x.is_read).length, [notices]);
 
   if (authLoading) {
@@ -492,10 +562,12 @@ function AppMain() {
             <ChatView
               matchId={activeChatMatchId}
               currentUserId={user.uid}
+              currentUserCollegeId={profile?.college_id || 'campus_default'}
               onBack={() => {
                 setView('connections');
                 setActiveChatMatchId(null);
               }}
+              onToast={showToast}
             />
           ) : view === 'discover' ? (
             <DiscoverView
@@ -510,11 +582,19 @@ function AppMain() {
               onOpenChat={openChat}
             />
           ) : view === 'requests' ? (
-            <RequestsView currentUserId={user.uid} onRequestHandled={() => getRecommendations()} />
+            <RequestsView
+              currentUserId={user.uid}
+              onRequestHandled={() => void getRecommendations()}
+              onToast={showToast}
+            />
           ) : view === 'inbox' ? (
-            <InboxView notices={notices} />
+            <InboxView notices={notices} onToast={showToast} />
           ) : (
-            <ProfileView profile={profile} onProfileUpdated={fetchProfile} />
+            <ProfileView
+              profile={profile}
+              onProfileUpdated={fetchProfile}
+              onToast={showToast}
+            />
           )}
         </main>
 

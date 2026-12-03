@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -33,9 +34,23 @@ interface RequestWithProfile extends ConnectRequest {
 interface RequestsViewProps {
   currentUserId: string;
   onRequestHandled?: () => void;
+  onToast?: (msg: string) => void;
 }
 
-export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewProps) {
+function formatCreatedAt(ts: unknown): string {
+  const millis = (ts as { toMillis?: () => number })?.toMillis?.() ?? 0;
+  if (!millis) return '';
+  const diffMins = Math.floor((Date.now() - millis) / 60000);
+  if (diffMins < 1) return 'Just now';
+  if (diffMins < 60) return `${diffMins}m ago`;
+  const diffHours = Math.floor(diffMins / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return new Date(millis).toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+
+export function RequestsView({ currentUserId, onRequestHandled, onToast }: RequestsViewProps) {
   const [incomingRequests, setIncomingRequests] = useState<RequestWithProfile[]>([]);
   const [sentRequests, setSentRequests] = useState<RequestWithProfile[]>([]);
   const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
@@ -71,6 +86,11 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
             return req;
           })
         );
+        requests.sort((a, b) => {
+          const tA = (a.created_at as { toMillis?: () => number })?.toMillis?.() ?? 0;
+          const tB = (b.created_at as { toMillis?: () => number })?.toMillis?.() ?? 0;
+          return tB - tA;
+        });
         setIncomingRequests(requests);
         setLoadedUserId(currentUserId);
       },
@@ -106,6 +126,11 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
             return req;
           })
         );
+        requests.sort((a, b) => {
+          const tA = (a.created_at as { toMillis?: () => number })?.toMillis?.() ?? 0;
+          const tB = (b.created_at as { toMillis?: () => number })?.toMillis?.() ?? 0;
+          return tB - tA;
+        });
         setSentRequests(requests);
       },
       (error) => {
@@ -158,6 +183,7 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
         } catch (err) {
           handleFirestoreError(err, OperationType.WRITE, `matches/${matchId}`);
         }
+        onToast?.(`Connected with ${reqItem.senderProfile?.full_name ?? 'peer'}!`);
         onRequestHandled?.();
       } catch (e) {
         console.error('Failed to accept request:', e);
@@ -166,7 +192,7 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
         setHandlingId(null);
       }
     },
-    [onRequestHandled]
+    [onRequestHandled, onToast]
   );
 
   const handleDecline = useCallback(async (requestId: string) => {
@@ -181,13 +207,33 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `connect_requests/${requestId}`);
       }
+      onToast?.('Request declined.');
     } catch (e) {
       console.error('Failed to decline request:', e);
       setActionError('Could not decline request. Please try again.');
     } finally {
       setHandlingId(null);
     }
-  }, []);
+  }, [onToast]);
+
+  const handleCancelSent = useCallback(async (reqItem: RequestWithProfile) => {
+    setHandlingId(reqItem.id);
+    setActionError('');
+    try {
+      try {
+        await deleteDoc(doc(db, 'connect_requests', reqItem.id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `connect_requests/${reqItem.id}`);
+      }
+      onToast?.(`Withdrew request to ${reqItem.senderProfile?.full_name ?? 'peer'}.`);
+      onRequestHandled?.();
+    } catch (e) {
+      console.error('Failed to withdraw request:', e);
+      setActionError('Could not withdraw request. Please try again.');
+    } finally {
+      setHandlingId(null);
+    }
+  }, [onRequestHandled, onToast]);
 
   const activeRequests = activeTab === 'incoming' ? incomingRequests : sentRequests;
 
@@ -197,7 +243,7 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
         <div>
           <p className="eyebrow">CONNECTION REQUESTS</p>
           <h1>Requests</h1>
-          <p>Review incoming requests and track your sent requests.</p>
+          <p>Review incoming requests and manage your sent requests.</p>
         </div>
       </div>
 
@@ -242,41 +288,53 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
         </div>
       ) : activeRequests.length > 0 ? (
         <div className="list-card">
-          {activeRequests.map((req) => (
-            <article className="request-item" key={req.id}>
-              <Avatar student={req.senderProfile} />
-              <div className="request-info">
-                <h2>{req.senderProfile?.full_name ?? 'Campus student'}</h2>
-                <p>
-                  {req.senderProfile?.branch}
-                  {req.senderProfile?.year ? ` · Year ${req.senderProfile.year}` : ''}
-                  {req.match_type ? ` · ${req.match_type}` : ''}
-                </p>
-                {req.message && <p className="request-message">"{req.message}"</p>}
-              </div>
-
-              {activeTab === 'incoming' ? (
-                <div className="request-actions">
-                  <button
-                    className="request-accept"
-                    onClick={() => handleAccept(req)}
-                    disabled={handlingId === req.id}
-                  >
-                    {handlingId === req.id ? '…' : '✓ Accept'}
-                  </button>
-                  <button
-                    className="request-decline"
-                    onClick={() => handleDecline(req.id)}
-                    disabled={handlingId === req.id}
-                  >
-                    Decline
-                  </button>
+          {activeRequests.map((req) => {
+            const age = formatCreatedAt(req.created_at);
+            return (
+              <article className="request-item" key={req.id}>
+                <Avatar student={req.senderProfile} />
+                <div className="request-info">
+                  <h2>{req.senderProfile?.full_name ?? 'Campus student'}</h2>
+                  <p>
+                    {req.senderProfile?.branch}
+                    {req.senderProfile?.year ? ` · Year ${req.senderProfile.year}` : ''}
+                    {req.match_type ? ` · ${req.match_type.charAt(0).toUpperCase() + req.match_type.slice(1)}` : ''}
+                    {age ? ` · ${age}` : ''}
+                  </p>
+                  {req.message && <p className="request-message">"{req.message}"</p>}
                 </div>
-              ) : (
-                <span className="request-pending-badge">Pending</span>
-              )}
-            </article>
-          ))}
+
+                {activeTab === 'incoming' ? (
+                  <div className="request-actions">
+                    <button
+                      className="request-accept"
+                      onClick={() => handleAccept(req)}
+                      disabled={handlingId === req.id}
+                    >
+                      {handlingId === req.id ? '…' : '✓ Accept'}
+                    </button>
+                    <button
+                      className="request-decline"
+                      onClick={() => handleDecline(req.id)}
+                      disabled={handlingId === req.id}
+                    >
+                      Decline
+                    </button>
+                  </div>
+                ) : (
+                  <div className="request-actions">
+                    <button
+                      className="request-decline"
+                      onClick={() => handleCancelSent(req)}
+                      disabled={handlingId === req.id}
+                    >
+                      {handlingId === req.id ? 'Withdrawing…' : 'Withdraw'}
+                    </button>
+                  </div>
+                )}
+              </article>
+            );
+          })}
         </div>
       ) : (
         <section className="empty-state compact">

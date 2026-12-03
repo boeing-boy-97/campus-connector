@@ -181,8 +181,8 @@ export function AuthScreen(_props: AuthScreenProps) {
               <li>
                 <span className="bp-value-icon"><CapIcon size={17} /></span>
                 <div>
-                  <strong>Your college only</strong>
-                  <span>Nobody outside your campus can see you.</span>
+                  <strong>Open to all Google accounts</strong>
+                  <span>Sign in with your personal or college Google account.</span>
                 </div>
               </li>
               <li>
@@ -298,7 +298,7 @@ export function AuthScreen(_props: AuthScreenProps) {
               </span>
             </p>
             <span className="bp-foot-badge">
-              <ShieldIcon size={12} /> Verified campus only
+              <ShieldIcon size={12} /> Google Sign-In enabled
             </span>
             <nav className="bp-foot-legal" aria-label="Legal">
               <button type="button" className="bp-legal-link" onClick={() => setLegalDoc('terms')}>
