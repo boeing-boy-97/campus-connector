@@ -2,9 +2,11 @@ import { useState, useMemo } from 'react';
 import type { StudentProfile } from './Verification';
 import { Avatar } from './Avatar';
 import { MATCH_TYPES, type MatchType } from '../utils/campus';
+import type { RankedPeer } from '../utils/matchingAlgorithm';
 
 interface DiscoverViewProps {
-  cards: StudentProfile[];
+  cards: RankedPeer<StudentProfile>[];
+  incomingRequestSenderIds?: Set<string>;
   refresh: () => void;
   onConnect: (student: StudentProfile, matchType: MatchType, message?: string) => Promise<void> | void;
   loading?: boolean;
@@ -19,14 +21,21 @@ function formatIntentLabel(id: string): string {
   return id.charAt(0).toUpperCase() + id.slice(1);
 }
 
-export function DiscoverView({ cards, refresh, onConnect, loading = false }: DiscoverViewProps) {
+export function DiscoverView({
+  cards,
+  incomingRequestSenderIds,
+  refresh,
+  onConnect,
+  loading = false,
+}: DiscoverViewProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedBranch, setSelectedBranch] = useState<string>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [selectedIntent, setSelectedIntent] = useState<MatchType | 'all'>('all');
+  const [sortMode, setSortMode] = useState<'best_match' | 'newest'>('best_match');
 
-  const [detailStudent, setDetailStudent] = useState<StudentProfile | null>(null);
-  const [connectTarget, setConnectTarget] = useState<StudentProfile | null>(null);
+  const [detailStudent, setDetailStudent] = useState<RankedPeer<StudentProfile> | null>(null);
+  const [connectTarget, setConnectTarget] = useState<RankedPeer<StudentProfile> | null>(null);
   const [matchType, setMatchType] = useState<MatchType>('friendship');
   const [introNote, setIntroNote] = useState('');
   const [sendingConnect, setSendingConnect] = useState(false);
@@ -49,7 +58,7 @@ export function DiscoverView({ cards, refresh, onConnect, loading = false }: Dis
 
   const filteredCards = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
-    return cards.filter((student) => {
+    const list = cards.filter((student) => {
       const matchesSearch =
         !term ||
         student.full_name?.toLowerCase().includes(term) ||
@@ -64,18 +73,40 @@ export function DiscoverView({ cards, refresh, onConnect, loading = false }: Dis
 
       return matchesSearch && matchesBranch && matchesYear && matchesIntent;
     });
-  }, [cards, searchTerm, selectedBranch, selectedYear, selectedIntent]);
 
-  const openConnectModal = (student: StudentProfile) => {
+    if (sortMode === 'newest') {
+      return [...list].sort((a, b) => {
+        const tA = (a.created_at as { toMillis?: () => number })?.toMillis?.() ?? 0;
+        const tB = (b.created_at as { toMillis?: () => number })?.toMillis?.() ?? 0;
+        return tB - tA;
+      });
+    }
+    return list;
+  }, [cards, searchTerm, selectedBranch, selectedYear, selectedIntent, sortMode]);
+
+  const openConnectModal = (student: RankedPeer<StudentProfile>) => {
     const peerIntents = getActiveIntents(student);
     const defaultIntent =
       selectedIntent !== 'all'
         ? selectedIntent
-        : peerIntents[0] ?? 'friendship';
+        : student.compatibility.sharedIntents[0] ?? peerIntents[0] ?? 'friendship';
     setMatchType(defaultIntent);
     setIntroNote('');
     setDetailStudent(null);
     setConnectTarget(student);
+  };
+
+  const handleQuickMutualMatch = async (student: RankedPeer<StudentProfile>) => {
+    if (sendingConnect) return;
+    setSendingConnect(true);
+    try {
+      await onConnect(student, student.compatibility.sharedIntents[0] ?? 'friendship');
+      setDetailStudent(null);
+    } catch {
+      // Parent toast handles error feedback
+    } finally {
+      setSendingConnect(false);
+    }
   };
 
   const submitConnect = async (e: React.FormEvent) => {
@@ -102,7 +133,7 @@ export function DiscoverView({ cards, refresh, onConnect, loading = false }: Dis
         <div>
           <p className="eyebrow">YOUR CAMPUS</p>
           <h1>Discover peers</h1>
-          <p>Thoughtful connections start with shared campus interest.</p>
+          <p>Ranked by shared interests, connection goals, and campus fit.</p>
         </div>
         <button className="text-button refresh-btn" onClick={refresh} disabled={loading}>
           {loading ? 'Refreshing…' : 'Refresh ↻'}
@@ -164,6 +195,16 @@ export function DiscoverView({ cards, refresh, onConnect, loading = false }: Dis
                 ))}
               </select>
             )}
+
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as 'best_match' | 'newest')}
+              className="filter-select"
+              aria-label="Sort peers"
+            >
+              <option value="best_match">Best Match</option>
+              <option value="newest">Newest</option>
+            </select>
           </div>
 
           <div className="intent-filter-row" role="group" aria-label="Filter by connection intent">
@@ -205,6 +246,9 @@ export function DiscoverView({ cards, refresh, onConnect, loading = false }: Dis
           {filteredCards.map((student) => {
             const intents = getActiveIntents(student);
             const isVerified = student.verification_status === 'approved';
+            const alreadyRequestedYou = Boolean(incomingRequestSenderIds?.has(student.id));
+            const highlights = student.compatibility.highlights;
+
             return (
               <article className="person-card" key={student.id}>
                 <div className="cover" />
@@ -212,17 +256,20 @@ export function DiscoverView({ cards, refresh, onConnect, loading = false }: Dis
                 <div className="person-info">
                   <span className={`verified ${isVerified ? '' : 'is-pending'}`}>
                     {isVerified ? '✓ VERIFIED STUDENT' : 'CAMPUS PEER'}
+                    {alreadyRequestedYou ? ' · SENT YOU A REQUEST' : ''}
                   </span>
                   <h2>{student.full_name}</h2>
                   <p>
                     {student.branch}
                     {student.year ? ` · Year ${student.year}` : ''}
                   </p>
-                  {intents.length > 0 && (
+                  {highlights.length > 0 ? (
+                    <p className="person-meta-intents">{highlights.slice(0, 2).join(' · ')}</p>
+                  ) : intents.length > 0 ? (
                     <p className="person-meta-intents">
                       {intents.map(formatIntentLabel).join(' · ')}
                     </p>
-                  )}
+                  ) : null}
                   <p className="bio">{student.bio}</p>
 
                   {student.interests && student.interests.length > 0 && (
@@ -241,13 +288,24 @@ export function DiscoverView({ cards, refresh, onConnect, loading = false }: Dis
                     >
                       View
                     </button>
-                    <button
-                      type="button"
-                      className="connect"
-                      onClick={() => openConnectModal(student)}
-                    >
-                      Connect <span>→</span>
-                    </button>
+                    {alreadyRequestedYou ? (
+                      <button
+                        type="button"
+                        className="connect"
+                        onClick={() => void handleQuickMutualMatch(student)}
+                        disabled={sendingConnect}
+                      >
+                        Accept & Match ✓
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="connect"
+                        onClick={() => openConnectModal(student)}
+                      >
+                        Connect <span>→</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>
@@ -313,6 +371,15 @@ export function DiscoverView({ cards, refresh, onConnect, loading = false }: Dis
             </div>
 
             <div style={{ display: 'grid', gap: 14 }}>
+              {detailStudent.compatibility.highlights.length > 0 && (
+                <div>
+                  <p className="eyebrow">WHY YOU MATCH</p>
+                  <p style={{ margin: 0, color: '#244c43', fontSize: 13.5, fontWeight: 600 }}>
+                    {detailStudent.compatibility.highlights.join(' · ')}
+                  </p>
+                </div>
+              )}
+
               <div>
                 <p className="eyebrow">ABOUT</p>
                 <p style={{ margin: 0, color: '#394640', lineHeight: 1.6 }}>{detailStudent.bio}</p>
@@ -343,14 +410,26 @@ export function DiscoverView({ cards, refresh, onConnect, loading = false }: Dis
               <button type="button" className="secondary" onClick={() => setDetailStudent(null)}>
                 Close
               </button>
-              <button
-                type="button"
-                className="primary"
-                style={{ width: 'auto' }}
-                onClick={() => openConnectModal(detailStudent)}
-              >
-                Send request →
-              </button>
+              {incomingRequestSenderIds?.has(detailStudent.id) ? (
+                <button
+                  type="button"
+                  className="primary"
+                  style={{ width: 'auto' }}
+                  disabled={sendingConnect}
+                  onClick={() => void handleQuickMutualMatch(detailStudent)}
+                >
+                  {sendingConnect ? 'Matching…' : 'Accept & Match ✓'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="primary"
+                  style={{ width: 'auto' }}
+                  onClick={() => openConnectModal(detailStudent)}
+                >
+                  Send request →
+                </button>
+              )}
             </div>
           </div>
         </div>

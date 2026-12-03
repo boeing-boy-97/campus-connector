@@ -11,7 +11,9 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test:errors": "node --experimental-strip-types scripts/tests/auth-errors.mjs"
+    "test:errors": "node --experimental-strip-types scripts/tests/auth-errors.mjs",
+    "test:algorithm": "node --experimental-strip-types scripts/tests/matching-algorithm.mjs",
+    "test": "npm run test:errors && npm run test:algorithm"
   },
   "dependencies": {
     "firebase": "^10.12.0",

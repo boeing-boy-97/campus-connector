@@ -15,10 +15,26 @@ export type NoticeItem = {
 interface InboxViewProps {
   notices: NoticeItem[];
   onNoticesViewed?: () => void;
+  onNavigate?: (target: 'requests' | 'connections' | 'profile') => void;
   onToast?: (msg: string) => void;
 }
 
-export function InboxView({ notices, onNoticesViewed, onToast }: InboxViewProps) {
+function getNoticeDestination(type?: string): 'requests' | 'connections' | 'profile' | null {
+  switch (type) {
+    case 'connect_request':
+      return 'requests';
+    case 'new_match':
+    case 'new_message':
+      return 'connections';
+    case 'verification_approved':
+    case 'verification_rejected':
+      return 'profile';
+    default:
+      return null;
+  }
+}
+
+export function InboxView({ notices, onNoticesViewed, onNavigate, onToast }: InboxViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
 
@@ -31,22 +47,22 @@ export function InboxView({ notices, onNoticesViewed, onToast }: InboxViewProps)
 
     const markRead = async () => {
       try {
-        await Promise.all(
-          ids.map(async (id) => {
-            try {
-              await updateDoc(doc(db, 'notifications', id), { is_read: true });
-            } catch (err) {
-              handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
-            }
-          })
-        );
+        const batch = writeBatch(db);
+        for (const id of ids) {
+          batch.update(doc(db, 'notifications', id), { is_read: true });
+        }
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, 'notifications');
+        }
         onNoticesViewed?.();
       } catch {
         // Non-critical if interrupted
       }
     };
 
-    const timer = setTimeout(markRead, 2000);
+    const timer = setTimeout(markRead, 2500);
     return () => clearTimeout(timer);
   }, [unreadKey, onNoticesViewed]);
 
@@ -72,7 +88,18 @@ export function InboxView({ notices, onNoticesViewed, onToast }: InboxViewProps)
     }
   };
 
-  const handleDismiss = async (id: string) => {
+  const handleOpenNotice = async (notice: NoticeItem) => {
+    if (!notice.is_read) {
+      updateDoc(doc(db, 'notifications', notice.id), { is_read: true }).catch(() => {});
+    }
+    const destination = getNoticeDestination(notice.type);
+    if (destination && onNavigate) {
+      onNavigate(destination);
+    }
+  };
+
+  const handleDismiss = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
     if (busyId) return;
     setBusyId(id);
     try {
@@ -143,28 +170,39 @@ export function InboxView({ notices, onNoticesViewed, onToast }: InboxViewProps)
 
       {notices.length > 0 ? (
         <div className="list-card">
-          {notices.map((n) => (
-            <article className={`notice ${n.is_read ? '' : 'unread'}`} key={n.id}>
-              <div className="notice-icon">
-                {getNoticeIcon(n.type)}
-              </div>
-              <div className="notice-content">
-                <h2>{n.title ?? 'Campus Connector update'}</h2>
-                <p>{n.body}</p>
-                <span className="notice-time">{formatTimestamp(n.created_at)}</span>
-              </div>
-              <button
-                type="button"
-                className="notice-dismiss"
-                onClick={() => handleDismiss(n.id)}
-                disabled={busyId === n.id}
-                aria-label="Dismiss notification"
-                title="Dismiss"
+          {notices.map((n) => {
+            const dest = getNoticeDestination(n.type);
+            return (
+              <article
+                className={`notice ${n.is_read ? '' : 'unread'}`}
+                key={n.id}
+                onClick={dest ? () => void handleOpenNotice(n) : undefined}
+                style={dest ? { cursor: 'pointer' } : undefined}
               >
-                ×
-              </button>
-            </article>
-          ))}
+                <div className="notice-icon">
+                  {getNoticeIcon(n.type)}
+                </div>
+                <div className="notice-content">
+                  <h2>{n.title ?? 'Campus Connector update'}</h2>
+                  <p>{n.body}</p>
+                  <span className="notice-time">
+                    {formatTimestamp(n.created_at)}
+                    {dest ? ' · Tap to view' : ''}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="notice-dismiss"
+                  onClick={(e) => void handleDismiss(e, n.id)}
+                  disabled={busyId === n.id}
+                  aria-label="Dismiss notification"
+                  title="Dismiss"
+                >
+                  ×
+                </button>
+              </article>
+            );
+          })}
         </div>
       ) : (
         <section className="empty-state compact">

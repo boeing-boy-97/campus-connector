@@ -27,7 +27,7 @@
     "lint:student": "npm --prefix apps/student run lint && npm --prefix apps/student run test:errors",
     "lint": "npm --prefix apps/admin run lint && npm --prefix backend/functions run lint && npm run lint:student",
     "seed": "cd scripts/seed-data && npx ts-node seed.ts",
-    "test:student": "npm --prefix apps/student run test:errors",
+    "test:student": "npm --prefix apps/student test",
     "test": "npm run test:functions && npm run test:student"
   },
   "devDependencies": {

@@ -13,8 +13,10 @@ import {
 } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
+import { sanitizeDocId } from '../utils/campus';
 import { Avatar } from './Avatar';
 import type { StudentProfile } from './Verification';
+import type { MatchItem } from './ConnectionsView';
 
 export interface ConnectRequest {
   id: string;
@@ -33,7 +35,10 @@ interface RequestWithProfile extends ConnectRequest {
 
 interface RequestsViewProps {
   currentUserId: string;
+  currentUserName?: string;
+  activeMatches?: MatchItem[];
   onRequestHandled?: () => void;
+  onOpenChat?: (matchId: string) => void;
   onToast?: (msg: string) => void;
 }
 
@@ -50,7 +55,14 @@ function formatCreatedAt(ts: unknown): string {
   return new Date(millis).toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
-export function RequestsView({ currentUserId, onRequestHandled, onToast }: RequestsViewProps) {
+export function RequestsView({
+  currentUserId,
+  currentUserName,
+  activeMatches = [],
+  onRequestHandled,
+  onOpenChat,
+  onToast,
+}: RequestsViewProps) {
   const [incomingRequests, setIncomingRequests] = useState<RequestWithProfile[]>([]);
   const [sentRequests, setSentRequests] = useState<RequestWithProfile[]>([]);
   const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
@@ -148,17 +160,23 @@ export function RequestsView({ currentUserId, onRequestHandled, onToast }: Reque
     async (reqItem: RequestWithProfile) => {
       setHandlingId(reqItem.id);
       setActionError('');
-      const matchId = `match_${[reqItem.from_id, reqItem.to_id].sort().join('_')}`;
-      const notifId = `notif_${reqItem.from_id}_${Date.now()}`;
+
+      const existingActive = activeMatches.find(
+        (m) => m.status === 'active' && m.otherId === reqItem.from_id
+      );
+      const matchId =
+        existingActive?.id ??
+        sanitizeDocId(`match_${[reqItem.from_id, reqItem.to_id].sort().join('_')}_${Date.now()}`);
+      const notifId = sanitizeDocId(`notif_${reqItem.from_id}_${Date.now()}`);
 
       try {
-        const existingMatchSnap = await getDoc(doc(db, 'matches', matchId)).catch(() => null);
         const batch = writeBatch(db);
         batch.update(doc(db, 'connect_requests', reqItem.id), {
           status: 'accepted',
           updated_at: serverTimestamp(),
         });
-        if (!existingMatchSnap?.exists()) {
+
+        if (!existingActive) {
           batch.set(doc(db, 'matches', matchId), {
             student_a_id: reqItem.from_id,
             student_b_id: reqItem.to_id,
@@ -168,15 +186,15 @@ export function RequestsView({ currentUserId, onRequestHandled, onToast }: Reque
             matched_at: serverTimestamp(),
             updated_at: serverTimestamp(),
           });
+          batch.set(doc(db, 'notifications', notifId), {
+            user_id: reqItem.from_id,
+            type: 'new_match',
+            title: 'New connection match!',
+            body: `${currentUserName || 'A campus peer'} accepted your connection request. Say hello!`,
+            is_read: false,
+            created_at: serverTimestamp(),
+          });
         }
-        batch.set(doc(db, 'notifications', notifId), {
-          user_id: reqItem.from_id,
-          type: 'new_match',
-          title: 'New connection match!',
-          body: 'Your connection request was accepted. Start chatting now.',
-          is_read: false,
-          created_at: serverTimestamp(),
-        });
 
         try {
           await batch.commit();
@@ -185,6 +203,9 @@ export function RequestsView({ currentUserId, onRequestHandled, onToast }: Reque
         }
         onToast?.(`Connected with ${reqItem.senderProfile?.full_name ?? 'peer'}!`);
         onRequestHandled?.();
+        if (onOpenChat) {
+          onOpenChat(matchId);
+        }
       } catch (e) {
         console.error('Failed to accept request:', e);
         setActionError('Could not accept request. Please try again.');
@@ -192,7 +213,7 @@ export function RequestsView({ currentUserId, onRequestHandled, onToast }: Reque
         setHandlingId(null);
       }
     },
-    [onRequestHandled, onToast]
+    [activeMatches, currentUserName, onOpenChat, onRequestHandled, onToast]
   );
 
   const handleDecline = useCallback(async (requestId: string) => {

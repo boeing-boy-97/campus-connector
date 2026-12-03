@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
+import { sanitizeDocId } from '../utils/campus';
 import { Avatar } from './Avatar';
 import type { StudentProfile } from './Verification';
 
@@ -34,6 +35,7 @@ interface ChatViewProps {
   matchId: string;
   currentUserId: string;
   currentUserCollegeId?: string;
+  blockedUserIds?: Set<string>;
   onBack: () => void;
   onToast?: (msg: string) => void;
 }
@@ -46,14 +48,11 @@ const REPORT_REASONS = [
   { value: 'Other safety concern', label: 'Other safety concern' },
 ];
 
-function sanitizeDocId(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-}
-
 export function ChatView({
   matchId,
   currentUserId,
   currentUserCollegeId = 'campus_default',
+  blockedUserIds,
   onBack,
   onToast,
 }: ChatViewProps) {
@@ -61,6 +60,7 @@ export function ChatView({
   const [participants, setParticipants] = useState<string[]>([]);
   const [matchStatus, setMatchStatus] = useState<string>('active');
   const [matchType, setMatchType] = useState<string>('');
+  const [matchNotFound, setMatchNotFound] = useState(false);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [otherUser, setOtherUser] = useState<StudentProfile | null>(null);
@@ -82,7 +82,12 @@ export function ChatView({
     const unsubMatch = onSnapshot(
       doc(db, 'matches', matchId),
       async (matchSnap) => {
-        if (!matchSnap.exists()) return;
+        if (!matchSnap.exists()) {
+          setMatchNotFound(true);
+          setLoadedMatchId(matchId);
+          return;
+        }
+        setMatchNotFound(false);
         const matchData = matchSnap.data();
         const aId = String(matchData.student_a_id || '');
         const bId = String(matchData.student_b_id || '');
@@ -104,6 +109,7 @@ export function ChatView({
         }
       },
       (err) => {
+        setLoadedMatchId(matchId);
         handleFirestoreError(err, OperationType.GET, `matches/${matchId}`);
       }
     );
@@ -188,9 +194,13 @@ export function ChatView({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  const otherId = otherUser?.id ?? participants.find((p) => p !== currentUserId);
+  const isBlocked = Boolean(otherId && blockedUserIds?.has(otherId));
+  const canSendMessage = matchStatus === 'active' && !matchNotFound && !isBlocked;
+
   const handleSend = async () => {
     const text = inputText.trim().slice(0, 2000);
-    if (!text || sending || matchStatus !== 'active') return;
+    if (!text || sending || !canSendMessage) return;
 
     setSending(true);
     setInputText('');
@@ -265,7 +275,6 @@ export function ChatView({
   };
 
   const handleBlockUser = async () => {
-    const otherId = otherUser?.id ?? participants.find((p) => p !== currentUserId);
     if (!otherId || actionBusy) return;
     setActionBusy(true);
     const blockId = sanitizeDocId(`blk_${currentUserId}_${otherId}`);
@@ -299,7 +308,6 @@ export function ChatView({
 
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    const otherId = otherUser?.id ?? participants.find((p) => p !== currentUserId);
     if (!otherId || actionBusy) return;
     setActionBusy(true);
     const reportId = sanitizeDocId(`rep_${currentUserId}_${otherId}_${Date.now()}`);
@@ -375,6 +383,19 @@ export function ChatView({
         .filter(([, enabled]) => enabled)
         .map(([k]) => k.charAt(0).toUpperCase() + k.slice(1))
     : [];
+
+  if (matchNotFound) {
+    return (
+      <section className="empty-state compact">
+        <div className="lock">💬</div>
+        <h1>Conversation unavailable</h1>
+        <p>This connection could not be found or is no longer accessible.</p>
+        <button type="button" className="secondary" onClick={onBack}>
+          ← Back to Connections
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section className="chat-view">
@@ -508,9 +529,11 @@ export function ChatView({
         )}
       </div>
 
-      {matchStatus !== 'active' ? (
+      {!canSendMessage ? (
         <div className="chat-status-banner">
-          This connection is no longer active. You can still view earlier messages or go back.
+          {isBlocked
+            ? 'Messaging is unavailable because this user is blocked.'
+            : 'This connection is no longer active. You can still view earlier messages or go back.'}
         </div>
       ) : (
         <div className="chat-input-bar">

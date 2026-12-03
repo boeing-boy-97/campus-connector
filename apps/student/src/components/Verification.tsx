@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { doc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { auth, db, storage } from '../services/firebase';
 import { formatErrorMessage } from '../utils/errors';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
-import { MATCH_TYPES, sanitizeCollegeId } from '../utils/campus';
+import { checkAgeAtLeast, MATCH_TYPES, sanitizeCollegeId } from '../utils/campus';
 
 export type StudentProfile = {
   id: string;
@@ -23,11 +23,14 @@ export type StudentProfile = {
   date_of_birth?: unknown;
   is_active?: boolean;
   is_profile_complete?: boolean;
+  created_at?: unknown;
 };
 
 interface VerificationProps {
   profile: StudentProfile | null;
   onProfileUpdated?: () => void;
+  onProfileCreated?: () => void;
+  onSkipVerification?: () => void;
 }
 
 const ONBOARDING_INTENTS = MATCH_TYPES.map((t) => ({
@@ -36,10 +39,40 @@ const ONBOARDING_INTENTS = MATCH_TYPES.map((t) => ({
   defaultChecked: t.id === 'friendship' || t.id === 'study',
 }));
 
-export function Verification({ profile, onProfileUpdated }: VerificationProps) {
+function getMaxAdultDobIso(): string {
+  const now = new Date();
+  now.setUTCFullYear(now.getUTCFullYear() - 18);
+  return now.toISOString().slice(0, 10);
+}
+
+export function Verification({
+  profile,
+  onProfileUpdated,
+  onProfileCreated,
+  onSkipVerification,
+}: VerificationProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [photo, setPhoto] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  const handlePhotoChange = (file: File | null) => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl('');
+    }
+    setPhoto(file);
+    setError('');
+    if (file) {
+      setPreviewUrl(URL.createObjectURL(file));
+    }
+  };
 
   const submitProfile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -69,6 +102,12 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
     const intentFlags: Record<string, boolean> = {};
     for (const item of ONBOARDING_INTENTS) {
       intentFlags[item.key] = form.get(`intent_${item.key}`) === 'on';
+    }
+
+    const ageCheck = checkAgeAtLeast(dateOfBirth, 18);
+    if (!ageCheck.valid) {
+      setError(ageCheck.reason || 'You must be at least 18 years old.');
+      return;
     }
 
     if (fullName.length < 2 || branch.length < 2 || bio.length < 1) {
@@ -109,7 +148,7 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
       batch.set(privateRef, {
         uid,
         college_email: collegeEmail || 'student@campus.edu',
-        date_of_birth: dateOfBirth || '2004-01-01',
+        date_of_birth: dateOfBirth,
         consent_version: '1.0.0',
         consent_given_at: serverTimestamp(),
         updated_at: serverTimestamp(),
@@ -121,6 +160,7 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
         handleFirestoreError(writeErr, OperationType.WRITE, `students/${uid}`);
       }
 
+      onProfileCreated?.();
       if (onProfileUpdated) {
         onProfileUpdated();
       } else {
@@ -173,6 +213,8 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
         handleFirestoreError(writeErr, OperationType.CREATE, `verification_requests/${requestId}`);
       }
 
+      handlePhotoChange(null);
+      onSkipVerification?.();
       if (onProfileUpdated) {
         onProfileUpdated();
       } else {
@@ -185,13 +227,13 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
     }
   };
 
-  if (!profile) {
+  if (!profile || !profile.is_profile_complete) {
     return (
       <section className="onboarding">
-        <p className="eyebrow">PROFILE SETUP</p>
+        <p className="eyebrow">STEP 1 OF 2 · PROFILE SETUP</p>
         <h1>Tell your campus about you.</h1>
         <p className="intro">
-          Your profile is only shared with students on Campus Connect.
+          Your profile helps match you with peers on Campus Connect. You must be at least 18 years old.
         </p>
 
         <form className="profile-form" onSubmit={submitProfile}>
@@ -201,18 +243,23 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
               name="full_name"
               minLength={2}
               maxLength={100}
-              defaultValue={auth.currentUser?.displayName ?? ''}
+              defaultValue={profile?.full_name || auth.currentUser?.displayName || ''}
               required
               placeholder="e.g. Alex Sharma"
             />
           </label>
           <label>
-            Date of birth
-            <input name="date_of_birth" type="date" required />
+            Date of birth (18+)
+            <input
+              name="date_of_birth"
+              type="date"
+              max={getMaxAdultDobIso()}
+              required
+            />
           </label>
           <label>
             Gender
-            <select name="gender" defaultValue="prefer_not_to_say">
+            <select name="gender" defaultValue={profile?.gender || 'prefer_not_to_say'}>
               <option value="prefer_not_to_say">Prefer not to say</option>
               <option value="female">Female</option>
               <option value="male">Male</option>
@@ -221,11 +268,18 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
           </label>
           <label>
             Branch / Course
-            <input name="branch" minLength={2} maxLength={100} required placeholder="e.g. Computer Science" />
+            <input
+              name="branch"
+              minLength={2}
+              maxLength={100}
+              defaultValue={profile?.branch || ''}
+              required
+              placeholder="e.g. Computer Science"
+            />
           </label>
           <label>
             Year of study
-            <select name="year" defaultValue="1">
+            <select name="year" defaultValue={String(profile?.year || '1')}>
               <option value="1">Year 1</option>
               <option value="2">Year 2</option>
               <option value="3">Year 3</option>
@@ -244,7 +298,11 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
                   <input
                     type="checkbox"
                     name={`intent_${item.key}`}
-                    defaultChecked={item.defaultChecked}
+                    defaultChecked={
+                      profile?.intent_flags
+                        ? Boolean(profile.intent_flags[item.key])
+                        : item.defaultChecked
+                    }
                   />
                   <span>{item.label}</span>
                 </label>
@@ -257,19 +315,25 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
               name="bio"
               minLength={10}
               maxLength={500}
+              defaultValue={profile?.bio || ''}
               required
               placeholder="What are you looking to build, learn, or explore on campus?"
             />
           </label>
           <label className="full-span">
             Interests
-            <input name="interests" required placeholder="Coding, photography, startups (comma separated)" />
+            <input
+              name="interests"
+              defaultValue={profile?.interests?.join(', ') || ''}
+              required
+              placeholder="Coding, photography, startups (comma separated)"
+            />
           </label>
 
           {error && <p className="form-error-text" role="alert">{error}</p>}
 
           <button className="primary" disabled={busy}>
-            {busy ? 'Saving profile…' : 'Save profile'} <span>→</span>
+            {busy ? 'Saving profile…' : 'Continue to verification'} <span>→</span>
           </button>
         </form>
       </section>
@@ -278,31 +342,53 @@ export function Verification({ profile, onProfileUpdated }: VerificationProps) {
 
   return (
     <section className="onboarding">
-      <p className="eyebrow">STUDENT VERIFICATION</p>
+      <p className="eyebrow">STEP 2 OF 2 · STUDENT VERIFICATION</p>
       <h1>
         Your profile is ready.<br />
         Verify to unlock campus badge.
       </h1>
       <p className="intro">
-        Upload a clear student ID card or a photo in your official college uniform. It is stored privately and reviewed by your college administrators.
+        Upload a clear student ID card or a photo in your official college uniform. It is stored privately and reviewed by campus administrators, or you can verify later from your Profile.
       </p>
 
       <form className="profile-form" onSubmit={uploadVerification}>
         <label className="full-span">
-          Student ID or Uniform Photo
+          Student ID or Uniform Photo (JPG, PNG, WebP · max 8 MB)
           <input
             type="file"
             accept="image/jpeg,image/png,image/webp"
-            onChange={(e) => setPhoto(e.target.files?.[0] ?? null)}
+            onChange={(e) => handlePhotoChange(e.target.files?.[0] ?? null)}
             required
           />
         </label>
+
+        {previewUrl && (
+          <div className="full-span" style={{ marginBottom: 14 }}>
+            <img
+              src={previewUrl}
+              alt="Selected student ID preview"
+              className="verification-preview"
+            />
+          </div>
+        )}
 
         {error && <p className="form-error-text" role="alert">{error}</p>}
 
         <button className="primary" disabled={busy || !photo}>
           {busy ? 'Uploading…' : 'Submit for review'} <span>→</span>
         </button>
+
+        {onSkipVerification && (
+          <button
+            type="button"
+            className="text-button full-span"
+            onClick={onSkipVerification}
+            disabled={busy}
+            style={{ justifyContent: 'center', marginTop: 10 }}
+          >
+            Skip for now, explore Discover →
+          </button>
+        )}
       </form>
     </section>
   );

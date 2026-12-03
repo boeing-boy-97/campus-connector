@@ -18,7 +18,8 @@ import { AuthScreen } from './components/AuthScreen';
 import { Verification } from './components/Verification';
 import type { StudentProfile } from './components/Verification';
 import { DiscoverView } from './components/DiscoverView';
-import type { MatchType } from './utils/campus';
+import { sanitizeDocId, type MatchType } from './utils/campus';
+import { rankPeers } from './utils/matchingAlgorithm';
 import { ConnectionsView, type MatchItem } from './components/ConnectionsView';
 import { ChatView } from './components/ChatView';
 import { RequestsView } from './components/RequestsView';
@@ -75,7 +76,10 @@ function AppMain() {
   const [blockedByMe, setBlockedByMe] = useState<string[]>([]);
   const [blockedMe, setBlockedMe] = useState<string[]>([]);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
-  const [pendingRequestCount, setPendingRequestCount] = useState(0);
+  const [incomingPendingRequests, setIncomingPendingRequests] = useState<
+    { id: string; from_id: string; college_id?: string; match_type?: string }[]
+  >([]);
+  const [onboardingVerifyPending, setOnboardingVerifyPending] = useState(false);
   const [cardsLoading, setCardsLoading] = useState(false);
   const [toast, setToast] = useState('');
   const [toastTimer, setToastTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
@@ -162,7 +166,8 @@ function AppMain() {
         setBlockedByMe([]);
         setBlockedMe([]);
         setNotices([]);
-        setPendingRequestCount(0);
+        setIncomingPendingRequests([]);
+        setOnboardingVerifyPending(false);
       }
       setAuthLoading(false);
     });
@@ -180,6 +185,26 @@ function AppMain() {
   const blockedUserIds = useMemo(() => {
     return new Set([...blockedByMe, ...blockedMe]);
   }, [blockedByMe, blockedMe]);
+
+  const activeMatches = useMemo(
+    () => matches.filter((x) => x.status === 'active' && !blockedUserIds.has(x.otherId)),
+    [matches, blockedUserIds]
+  );
+
+  const incomingByFromId = useMemo(() => {
+    const map = new Map<string, { id: string; from_id: string; college_id?: string; match_type?: string }>();
+    for (const req of incomingPendingRequests) {
+      map.set(req.from_id, req);
+    }
+    return map;
+  }, [incomingPendingRequests]);
+
+  const incomingRequestSenderIds = useMemo(
+    () => new Set(incomingPendingRequests.map((r) => r.from_id)),
+    [incomingPendingRequests]
+  );
+
+  const pendingRequestCount = incomingPendingRequests.length;
 
   // Real-time Firestore subscriptions for matches, notifications, requests, and blocks
   useEffect(() => {
@@ -249,8 +274,16 @@ function AppMain() {
     const unsubRequests = onSnapshot(
       requestsQuery,
       (snapshot) => {
-        const pendingCount = snapshot.docs.filter((d) => d.data().status === 'pending').length;
-        setPendingRequestCount(pendingCount);
+        const pending = snapshot.docs
+          .filter((d) => d.data().status === 'pending')
+          .map((d) => ({
+            id: d.id,
+            from_id: String(d.data().from_id || ''),
+            college_id: typeof d.data().college_id === 'string' ? d.data().college_id : undefined,
+            match_type: typeof d.data().match_type === 'string' ? d.data().match_type : undefined,
+          }))
+          .filter((r) => r.from_id);
+        setIncomingPendingRequests(pending);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'connect_requests');
@@ -360,22 +393,88 @@ function AppMain() {
   }, [user, profile?.is_profile_complete, fetchRecommendations, showToast]);
 
   const cards = useMemo(() => {
-    const matchedIds = new Set(matches.map((m) => m.otherId));
+    const matchedIds = new Set(activeMatches.map((m) => m.otherId));
     const sentIds = new Set(pendingSentIds);
-    return rawCards
-      .filter((s) => !matchedIds.has(s.id) && !sentIds.has(s.id) && !blockedUserIds.has(s.id))
-      .slice(0, 30);
-  }, [rawCards, matches, pendingSentIds, blockedUserIds]);
+    const filtered = rawCards.filter(
+      (s) =>
+        s.is_active !== false &&
+        s.verification_status !== 'suspended' &&
+        !matchedIds.has(s.id) &&
+        !sentIds.has(s.id) &&
+        !blockedUserIds.has(s.id)
+    );
+    return rankPeers(profile, filtered).slice(0, 30);
+  }, [profile, rawCards, activeMatches, pendingSentIds, blockedUserIds]);
 
-  // Send connection request directly via Firestore
+  const openChat = useCallback((matchId: string) => {
+    setActiveChatMatchId(matchId);
+    setView('chat');
+  }, []);
+
+  // Send connection request (or auto-match if the peer already requested you)
   const handleConnect = async (
     student: StudentProfile,
     matchType: MatchType = 'friendship',
     message?: string
   ) => {
     if (!user || !profile) return;
-    const requestId = `req_${user.uid}_${student.id}_${Date.now()}`;
-    const notifId = `notif_${student.id}_${Date.now()}`;
+
+    const existingMatch = activeMatches.find((m) => m.otherId === student.id);
+    if (existingMatch) {
+      showToast(`You are already connected with ${student.full_name}.`);
+      openChat(existingMatch.id);
+      return;
+    }
+
+    const mutualIncoming = incomingByFromId.get(student.id);
+    if (mutualIncoming) {
+      const matchId = sanitizeDocId(`match_${[student.id, user.uid].sort().join('_')}_${Date.now()}`);
+      const notifId = sanitizeDocId(`notif_${student.id}_${Date.now()}`);
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'connect_requests', mutualIncoming.id), {
+          status: 'accepted',
+          updated_at: serverTimestamp(),
+        });
+        batch.set(doc(db, 'matches', matchId), {
+          student_a_id: student.id,
+          student_b_id: user.uid,
+          college_id: mutualIncoming.college_id || profile.college_id || 'campus_default',
+          match_type: mutualIncoming.match_type || matchType,
+          status: 'active',
+          matched_at: serverTimestamp(),
+          updated_at: serverTimestamp(),
+        });
+        batch.set(doc(db, 'notifications', notifId), {
+          user_id: student.id,
+          type: 'new_match',
+          title: 'It is a mutual match!',
+          body: `${profile.full_name} accepted your request — start chatting now.`,
+          is_read: false,
+          created_at: serverTimestamp(),
+        });
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `matches/${matchId}`);
+        }
+        setRawCards((current) => current.filter((x) => x.id !== student.id));
+        showToast(`It's a mutual match with ${student.full_name}!`);
+        openChat(matchId);
+        return;
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : 'Could not complete mutual match.');
+        throw e;
+      }
+    }
+
+    if (pendingSentIds.includes(student.id)) {
+      showToast(`You already have a pending request with ${student.full_name}.`);
+      return;
+    }
+
+    const requestId = sanitizeDocId(`req_${user.uid}_${student.id}_${Date.now()}`);
+    const notifId = sanitizeDocId(`notif_${student.id}_${Date.now()}`);
     const trimmedMessage = message?.trim().slice(0, 200);
 
     const requestPayload: Record<string, unknown> = {
@@ -420,6 +519,7 @@ function AppMain() {
   const handleSignOut = async () => {
     try {
       await signOutEverywhere();
+      setOnboardingVerifyPending(false);
       setProfile(null);
       setUser(null);
       setView('discover');
@@ -428,21 +528,12 @@ function AppMain() {
     }
   };
 
-  const openChat = (matchId: string) => {
-    setActiveChatMatchId(matchId);
-    setView('chat');
-  };
-
   const goToView = (next: View) => {
     setView(next);
     setActiveChatMatchId(null);
     setShowMobileMenu(false);
   };
 
-  const activeMatches = useMemo(
-    () => matches.filter((x) => x.status === 'active' && !blockedUserIds.has(x.otherId)),
-    [matches, blockedUserIds]
-  );
   const unreadCount = useMemo(() => notices.filter((x) => !x.is_read).length, [notices]);
 
   if (authLoading) {
@@ -464,7 +555,25 @@ function AppMain() {
     );
   }
 
+  if (profile?.verification_status === 'suspended') {
+    return (
+      <div className="error-boundary-fallback">
+        <div className="brand-mark">C</div>
+        <h2>Account Suspended</h2>
+        <p style={{ maxWidth: 520, textAlign: 'center', lineHeight: 1.6 }}>
+          Your Campus Connect account has been suspended following moderation review. Please contact your campus administrator if you believe this is an error.
+        </p>
+        <div className="error-actions">
+          <button className="primary" onClick={handleSignOut} style={{ width: 'auto' }}>
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const isProfileIncomplete = !profile || !profile.is_profile_complete;
+  const showOnboarding = isProfileIncomplete || onboardingVerifyPending;
 
   return (
     <ErrorBoundary>
@@ -556,13 +665,19 @@ function AppMain() {
         )}
 
         <main className="content">
-          {isProfileIncomplete ? (
-            <Verification profile={profile} onProfileUpdated={fetchProfile} />
+          {showOnboarding ? (
+            <Verification
+              profile={profile}
+              onProfileUpdated={fetchProfile}
+              onProfileCreated={() => setOnboardingVerifyPending(true)}
+              onSkipVerification={() => setOnboardingVerifyPending(false)}
+            />
           ) : view === 'chat' && activeChatMatchId ? (
             <ChatView
               matchId={activeChatMatchId}
               currentUserId={user.uid}
               currentUserCollegeId={profile?.college_id || 'campus_default'}
+              blockedUserIds={blockedUserIds}
               onBack={() => {
                 setView('connections');
                 setActiveChatMatchId(null);
@@ -572,6 +687,7 @@ function AppMain() {
           ) : view === 'discover' ? (
             <DiscoverView
               cards={cards}
+              incomingRequestSenderIds={incomingRequestSenderIds}
               refresh={getRecommendations}
               onConnect={handleConnect}
               loading={cardsLoading}
@@ -584,11 +700,18 @@ function AppMain() {
           ) : view === 'requests' ? (
             <RequestsView
               currentUserId={user.uid}
+              currentUserName={profile?.full_name}
+              activeMatches={activeMatches}
               onRequestHandled={() => void getRecommendations()}
+              onOpenChat={openChat}
               onToast={showToast}
             />
           ) : view === 'inbox' ? (
-            <InboxView notices={notices} onToast={showToast} />
+            <InboxView
+              notices={notices}
+              onNavigate={(dest) => goToView(dest)}
+              onToast={showToast}
+            />
           ) : (
             <ProfileView
               profile={profile}
