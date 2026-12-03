@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { getDashboardStats } from '../services/adminService';
-import { Users, ShieldCheck, Heart, Flag, Building2, TrendingUp } from 'lucide-react';
+import { ShieldCheck, Flag, Building2, TrendingUp } from 'lucide-react';
 
 export default function DashboardPage() {
   const { data: stats, isLoading } = useQuery({
@@ -50,7 +51,7 @@ export default function DashboardPage() {
         <div className="card mt-4">
           <h3 style={{ marginBottom: 16 }}>Quick Actions</h3>
           <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
-            <a href="/verification" className="btn btn-primary btn-sm">
+            <Link to="/verification" className="btn btn-primary btn-sm">
               <ShieldCheck size={15} /> Review Verifications
               {stats?.pending_verification ? (
                 <span style={{
@@ -58,8 +59,8 @@ export default function DashboardPage() {
                   borderRadius: 12, padding: '2px 8px', fontSize: 12
                 }}>{stats.pending_verification}</span>
               ) : null}
-            </a>
-            <a href="/reports" className="btn btn-danger btn-sm">
+            </Link>
+            <Link to="/reports" className="btn btn-danger btn-sm">
               <Flag size={15} /> Review Reports
               {stats?.open_reports ? (
                 <span style={{
@@ -67,13 +68,13 @@ export default function DashboardPage() {
                   borderRadius: 12, padding: '2px 8px', fontSize: 12
                 }}>{stats.open_reports}</span>
               ) : null}
-            </a>
-            <a href="/colleges" className="btn btn-outline btn-sm">
+            </Link>
+            <Link to="/colleges" className="btn btn-outline btn-sm">
               <Building2 size={15} /> Manage Colleges
-            </a>
-            <a href="/analytics" className="btn btn-outline btn-sm">
+            </Link>
+            <Link to="/analytics" className="btn btn-outline btn-sm">
               <TrendingUp size={15} /> View Analytics
-            </a>
+            </Link>
           </div>
         </div>
 
@@ -81,7 +82,7 @@ export default function DashboardPage() {
         <div className="card mt-4">
           <div className="flex justify-between items-center mb-4">
             <h3>Recent Verification Requests</h3>
-            <a href="/verification" className="btn btn-ghost btn-sm">View all →</a>
+            <Link to="/verification" className="btn btn-ghost btn-sm">View all →</Link>
           </div>
           <div className="table-wrapper">
             <table>
@@ -113,7 +114,26 @@ export default function DashboardPage() {
                   <tr key={v.id}>
                     <td>
                       <div className="flex items-center gap-2">
-                        <img src={v.profile_photo || '/avatar-placeholder.png'} className="avatar" style={{ width: 32, height: 32 }} alt="" />
+                        {v.profile_photo ? (
+                          <img src={v.profile_photo} className="avatar" style={{ width: 32, height: 32 }} alt="" />
+                        ) : (
+                          <div
+                            className="avatar"
+                            style={{
+                              width: 32,
+                              height: 32,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              background: 'rgba(108,99,255,0.18)',
+                              color: '#6C63FF',
+                              fontWeight: 700,
+                              fontSize: 13,
+                            }}
+                          >
+                            {(v.name || 'S').slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
                         <div>
                           <div className="font-semibold">{v.name}</div>
                           <div className="text-xs text-muted">{v.email}</div>
@@ -124,9 +144,9 @@ export default function DashboardPage() {
                     <td className="text-muted text-sm">{v.submitted_at}</td>
                     <td><span className="badge badge-warning">Pending</span></td>
                     <td>
-                      <a href={`/verification?id=${v.id}`} className="btn btn-primary btn-sm">
+                      <Link to={`/verification?id=${v.id}`} className="btn btn-primary btn-sm">
                         Review
-                      </a>
+                      </Link>
                     </td>
                   </tr>
                 ))}

@@ -55,7 +55,25 @@ export default function UsersPage() {
                   <tr key={u.id}>
                     <td>
                       <div className="flex items-center gap-2">
-                        <img src={u.profile_photos?.[0] || '/avatar-placeholder.png'} className="avatar" style={{ width: 36, height: 36 }} alt="" />
+                        {u.profile_photos?.[0] ? (
+                          <img src={u.profile_photos[0]} className="avatar" style={{ width: 36, height: 36 }} alt="" />
+                        ) : (
+                          <div
+                            className="avatar"
+                            style={{
+                              width: 36,
+                              height: 36,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              background: 'rgba(108,99,255,0.18)',
+                              color: '#6C63FF',
+                              fontWeight: 700,
+                            }}
+                          >
+                            {(u.full_name || 'S').slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
                         <div>
                           <div className="font-semibold">{u.full_name || '—'}</div>
                           <div className="text-xs text-muted">{u.gender || ''}</div>

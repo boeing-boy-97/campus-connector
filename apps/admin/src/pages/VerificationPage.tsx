@@ -6,6 +6,7 @@ import { CheckCircle, XCircle, Clock, ChevronLeft, ChevronRight } from 'lucide-r
 export default function VerificationPage() {
   const [selected, setSelected] = useState<any>(null);
   const [notes, setNotes] = useState('');
+  const [reviewError, setReviewError] = useState('');
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery({
@@ -15,24 +16,43 @@ export default function VerificationPage() {
   });
 
   const { mutate: review, isPending: reviewing } = useMutation({
-    mutationFn: ({ studentId, action, notes }: { studentId: string; action: 'approve' | 'reject'; notes?: string }) =>
-      reviewVerification(studentId, action, notes),
+    mutationFn: ({
+      studentId,
+      requestId,
+      action,
+      notes,
+    }: {
+      studentId: string;
+      requestId?: string;
+      action: 'approve' | 'reject';
+      notes?: string;
+    }) => reviewVerification(studentId, action, notes, requestId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['verification-queue'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
       queryClient.invalidateQueries({ queryKey: ['pendingCounts'] });
       setSelected(null);
       setNotes('');
+      setReviewError('');
+    },
+    onError: (err: unknown) => {
+      setReviewError(err instanceof Error ? err.message : 'Failed to process review decision.');
     },
   });
 
   const handleAction = (action: 'approve' | 'reject') => {
     if (!selected) return;
     if (action === 'reject' && !notes.trim()) {
-      alert('Please provide a reason for rejection.');
+      setReviewError('Please provide a reason for rejection.');
       return;
     }
-    review({ studentId: selected.student_id, action, notes: notes.trim() || undefined });
+    setReviewError('');
+    review({
+      studentId: selected.student_id,
+      requestId: selected.request_id,
+      action,
+      notes: notes.trim() || undefined,
+    });
   };
 
   return (
@@ -73,12 +93,30 @@ export default function VerificationPage() {
           >
             <div className="flex items-center gap-3">
               <div style={{ position: 'relative' }}>
-                <img
-                  src={item.profile_photo || '/avatar-placeholder.png'}
-                  className="avatar"
-                  style={{ width: 44, height: 44 }}
-                  alt=""
-                />
+                {item.profile_photo ? (
+                  <img
+                    src={item.profile_photo}
+                    className="avatar"
+                    style={{ width: 44, height: 44 }}
+                    alt=""
+                  />
+                ) : (
+                  <div
+                    className="avatar"
+                    style={{
+                      width: 44,
+                      height: 44,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      background: 'rgba(108,99,255,0.18)',
+                      color: '#6C63FF',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {(item.name || 'S').slice(0, 1).toUpperCase()}
+                  </div>
+                )}
                 <div style={{
                   position: 'absolute', bottom: -2, right: -2,
                   width: 16, height: 16, borderRadius: '50%',
@@ -185,6 +223,23 @@ export default function VerificationPage() {
                   style={{ resize: 'vertical', fontFamily: 'inherit' }}
                 />
               </div>
+
+              {reviewError && (
+                <div
+                  role="alert"
+                  style={{
+                    background: 'rgba(239,68,68,0.12)',
+                    border: '1px solid rgba(239,68,68,0.3)',
+                    color: '#EF4444',
+                    padding: '10px 14px',
+                    borderRadius: 8,
+                    fontSize: 13,
+                    marginBottom: 12,
+                  }}
+                >
+                  ⚠️ {reviewError}
+                </div>
+              )}
 
               <div className="flex gap-2" style={{ marginTop: 8 }}>
                 <button

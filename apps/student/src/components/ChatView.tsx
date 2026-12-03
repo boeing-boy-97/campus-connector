@@ -41,7 +41,8 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [otherUser, setOtherUser] = useState<StudentProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadedMatchId, setLoadedMatchId] = useState<string | null>(null);
+  const loading = loadedMatchId !== matchId;
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -102,7 +103,6 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
   );
 
   useEffect(() => {
-    setLoading(true);
     const messagesQuery = query(
       collection(db, 'messages'),
       where('participants', 'array-contains', currentUserId)
@@ -123,11 +123,11 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
             return tA - tB;
           });
         setMessages(msgs);
-        setLoading(false);
+        setLoadedMatchId(matchId);
         void markMessagesRead(msgs);
       },
       (error) => {
-        setLoading(false);
+        setLoadedMatchId(matchId);
         handleFirestoreError(error, OperationType.LIST, 'messages');
       }
     );
@@ -143,18 +143,27 @@ export function ChatView({ matchId, currentUserId, onBack }: ChatViewProps) {
     const text = inputText.trim().slice(0, 2000);
     if (!text || sending) return;
 
-    const msgParticipants =
-      participants.length === 2
-        ? participants
-        : otherUser
-          ? [currentUserId, otherUser.id]
-          : [currentUserId, currentUserId];
-
-    const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
     setSending(true);
     setInputText('');
     try {
+      let msgParticipants = participants;
+      if (msgParticipants.length !== 2) {
+        const matchSnap = await getDoc(doc(db, 'matches', matchId));
+        if (matchSnap.exists()) {
+          const data = matchSnap.data();
+          const aId = String(data.student_a_id || '');
+          const bId = String(data.student_b_id || '');
+          if (aId && bId) {
+            msgParticipants = [aId, bId];
+            setParticipants(msgParticipants);
+          }
+        }
+      }
+      if (msgParticipants.length !== 2) {
+        msgParticipants = otherUser ? [currentUserId, otherUser.id] : [currentUserId, currentUserId];
+      }
+
+      const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const batch = writeBatch(db);
       batch.set(doc(db, 'messages', messageId), {
         match_id: matchId,

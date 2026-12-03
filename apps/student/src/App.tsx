@@ -67,8 +67,9 @@ function AppMain() {
   const [authLoading, setAuthLoading] = useState(true);
   const [view, setView] = useState<View>('discover');
   const [profile, setProfile] = useState<StudentProfile | null>(null);
-  const [cards, setCards] = useState<StudentProfile[]>([]);
-  const [matches, setMatches] = useState<MatchItem[]>([]);
+  const [rawCards, setRawCards] = useState<StudentProfile[]>([]);
+  const [matchesA, setMatchesA] = useState<MatchItem[]>([]);
+  const [matchesB, setMatchesB] = useState<MatchItem[]>([]);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const [cardsLoading, setCardsLoading] = useState(false);
@@ -150,8 +151,9 @@ function AppMain() {
         }
       } else {
         setProfile(null);
-        setCards([]);
-        setMatches([]);
+        setRawCards([]);
+        setMatchesA([]);
+        setMatchesB([]);
         setNotices([]);
         setPendingRequestCount(0);
       }
@@ -161,6 +163,13 @@ function AppMain() {
     return () => unsubscribe();
   }, [fetchProfile]);
 
+  const matches = useMemo(() => {
+    const byId = new Map<string, MatchItem>();
+    for (const m of matchesA) byId.set(m.id, m);
+    for (const m of matchesB) byId.set(m.id, m);
+    return Array.from(byId.values());
+  }, [matchesA, matchesB]);
+
   // Real-time Firestore subscriptions for matches, notifications, and connect requests
   useEffect(() => {
     if (!user) return;
@@ -169,17 +178,14 @@ function AppMain() {
     const unsubMatchesA = onSnapshot(
       matchesQueryA,
       (snapshot) => {
-        const matchesA = snapshot.docs
+        const items = snapshot.docs
           .map((docSnap) => ({
             id: docSnap.id,
             ...(docSnap.data() as Omit<MatchItem, 'id' | 'otherId'>),
             otherId: docSnap.data().student_b_id as string,
           }))
           .filter((m) => m.status === 'active');
-        setMatches((prev) => {
-          const matchesB = prev.filter((m) => m.student_b_id === user.uid);
-          return [...matchesA, ...matchesB];
-        });
+        setMatchesA(items);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'matches');
@@ -190,17 +196,14 @@ function AppMain() {
     const unsubMatchesB = onSnapshot(
       matchesQueryB,
       (snapshot) => {
-        const matchesB = snapshot.docs
+        const items = snapshot.docs
           .map((docSnap) => ({
             id: docSnap.id,
             ...(docSnap.data() as Omit<MatchItem, 'id' | 'otherId'>),
             otherId: docSnap.data().student_a_id as string,
           }))
           .filter((m) => m.status === 'active');
-        setMatches((prev) => {
-          const matchesA = prev.filter((m) => m.student_a_id === user.uid);
-          return [...matchesA, ...matchesB];
-        });
+        setMatchesB(items);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'matches');
@@ -252,41 +255,64 @@ function AppMain() {
   }, [user]);
 
   // Fetch discovery recommendations directly from Firestore
+  const fetchRecommendations = useCallback(async (): Promise<StudentProfile[]> => {
+    if (!user || !profile?.is_profile_complete) return [];
+    const studentsQuery = query(
+      collection(db, 'students'),
+      where('is_active', '==', true),
+      where('is_profile_complete', '==', true),
+      limit(40)
+    );
+    let snap;
+    try {
+      snap = await getDocs(studentsQuery);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'students');
+    }
+
+    return snap.docs
+      .map((d) => ({ ...(d.data() as Omit<StudentProfile, 'id'>), id: d.id }))
+      .filter((s) => s.id !== user.uid);
+  }, [user, profile?.is_profile_complete]);
+
   const getRecommendations = useCallback(async () => {
     if (!user || !profile?.is_profile_complete) return;
     setCardsLoading(true);
     try {
-      const studentsQuery = query(
-        collection(db, 'students'),
-        where('is_active', '==', true),
-        limit(40)
-      );
-      let snap;
-      try {
-        snap = await getDocs(studentsQuery);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'students');
-      }
-
-      const matchedIds = new Set(matches.map((m) => m.otherId));
-      const peers = snap.docs
-        .map((d) => ({ ...(d.data() as Omit<StudentProfile, 'id'>), id: d.id }))
-        .filter((s) => s.id !== user.uid && s.is_profile_complete && !matchedIds.has(s.id));
-
-      setCards(peers.slice(0, 20));
+      const peers = await fetchRecommendations();
+      setRawCards(peers);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not load recommendations.';
       showToast(msg);
     } finally {
       setCardsLoading(false);
     }
-  }, [user, profile?.is_profile_complete, matches, showToast]);
+  }, [user, profile?.is_profile_complete, fetchRecommendations, showToast]);
 
   useEffect(() => {
-    if (user && profile?.is_profile_complete) {
-      void getRecommendations();
-    }
-  }, [user, profile?.is_profile_complete, getRecommendations]);
+    if (!user || !profile?.is_profile_complete) return;
+    let cancelled = false;
+    void fetchRecommendations()
+      .then((peers) => {
+        if (!cancelled) {
+          setRawCards(peers);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          const msg = e instanceof Error ? e.message : 'Could not load recommendations.';
+          showToast(msg);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, profile?.is_profile_complete, fetchRecommendations, showToast]);
+
+  const cards = useMemo(() => {
+    const matchedIds = new Set(matches.map((m) => m.otherId));
+    return rawCards.filter((s) => !matchedIds.has(s.id)).slice(0, 20);
+  }, [rawCards, matches]);
 
   // Send connection request directly via Firestore
   const handleConnect = async (student: StudentProfile) => {
@@ -317,7 +343,7 @@ function AppMain() {
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `connect_requests/${requestId}`);
       }
-      setCards((current) => current.filter((x) => x.id !== student.id));
+      setRawCards((current) => current.filter((x) => x.id !== student.id));
       showToast(`Connection request sent to ${student.full_name}.`);
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Could not send connection request.');
@@ -325,7 +351,6 @@ function AppMain() {
   };
 
   const handleSignOut = async () => {
-    if (!confirm('Sign out of Campus Connect?')) return;
     try {
       await signOutEverywhere();
       setProfile(null);

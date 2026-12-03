@@ -229,7 +229,7 @@ service cloud.firestore {
 
     match /colleges/{collegeId} {
       allow get: if isSignedIn() && isValidId(collegeId);
-      allow list: if isSignedIn() && resource.data.verified_status == 'approved';
+      allow list: if isSignedIn() && (isAdmin() || resource.data.verified_status == 'approved');
       allow create: if isAdmin() && isValidId(collegeId) && isValidCollege(incoming()) && incoming().created_at == request.time;
       allow update: if isAdmin() && isValidId(collegeId) && isValidCollege(incoming())
         && incoming().created_at == existing().created_at
@@ -248,6 +248,7 @@ service cloud.firestore {
         (existing().is_active == true && existing().is_profile_complete == true)
       );
       allow list: if isSignedIn() && (
+        isAdmin() ||
         resource.data.id == request.auth.uid ||
         (resource.data.is_active == true && resource.data.is_profile_complete == true)
       );
@@ -309,7 +310,7 @@ service cloud.firestore {
 
     match /verification_requests/{requestId} {
       allow get: if isSignedIn() && isValidId(requestId) && (isAdmin() || existing().student_id == request.auth.uid);
-      allow list: if isSignedIn() && resource.data.student_id == request.auth.uid;
+      allow list: if isSignedIn() && (isAdmin() || resource.data.student_id == request.auth.uid);
       allow create: if isVerifiedUser()
         && isValidId(requestId)
         && isValidVerificationRequest(incoming())
@@ -367,7 +368,9 @@ service cloud.firestore {
         existing().student_a_id == request.auth.uid || existing().student_b_id == request.auth.uid || isAdmin()
       );
       allow list: if isSignedIn() && (
-        resource.data.student_a_id == request.auth.uid || resource.data.student_b_id == request.auth.uid
+        isAdmin() ||
+        resource.data.student_a_id == request.auth.uid ||
+        resource.data.student_b_id == request.auth.uid
       );
       allow create: if isVerifiedUser()
         && isValidId(matchId)
@@ -406,6 +409,7 @@ service cloud.firestore {
         isAdmin()
       );
       allow list: if isSignedIn() && (
+        isAdmin() ||
         resource.data.sender_id == request.auth.uid ||
         request.auth.uid in resource.data.participants
       );
@@ -442,7 +446,7 @@ service cloud.firestore {
 
     match /reports/{reportId} {
       allow get: if isSignedIn() && isValidId(reportId) && (isAdmin() || existing().reporter_id == request.auth.uid);
-      allow list: if isSignedIn() && resource.data.reporter_id == request.auth.uid;
+      allow list: if isSignedIn() && (isAdmin() || resource.data.reporter_id == request.auth.uid);
       allow create: if isVerifiedUser()
         && isValidId(reportId)
         && isValidReport(incoming())

@@ -17,6 +17,7 @@ export function ProfileView({ profile, onProfileUpdated }: ProfileViewProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showSettings, setShowSettings] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Calculate completion percentage
   let completion = 0;
@@ -42,6 +43,11 @@ export function ProfileView({ profile, onProfileUpdated }: ProfileViewProps) {
       .map((x) => x.trim().slice(0, 30))
       .filter(Boolean)
       .slice(0, 20);
+
+    if (branch.length < 2 || bio.length < 1) {
+      setError('Please enter a valid branch and bio.');
+      return;
+    }
 
     setBusy(true);
     setError('');
@@ -69,7 +75,6 @@ export function ProfileView({ profile, onProfileUpdated }: ProfileViewProps) {
   const handleDeleteAccount = async () => {
     const uid = auth.currentUser?.uid;
     if (!uid) return;
-    if (!confirm('Are you absolutely sure? This action cannot be undone.')) return;
     setBusy(true);
     setError('');
     try {
@@ -198,13 +203,33 @@ export function ProfileView({ profile, onProfileUpdated }: ProfileViewProps) {
             Compliant with DPDP Act 2023.
           </p>
           {error && <p className="form-error-text" role="alert">{error}</p>}
-          <button
-            className="delete-account-btn"
-            onClick={handleDeleteAccount}
-            disabled={busy}
-          >
-            {busy ? 'Deleting…' : 'Delete my account'}
-          </button>
+          {confirmDelete ? (
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                className="delete-account-btn"
+                onClick={handleDeleteAccount}
+                disabled={busy}
+              >
+                {busy ? 'Deleting…' : 'Confirm permanent deletion'}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setConfirmDelete(false)}
+                disabled={busy}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              className="delete-account-btn"
+              onClick={() => setConfirmDelete(true)}
+              disabled={busy}
+            >
+              Delete my account
+            </button>
+          )}
         </div>
       </section>
     );

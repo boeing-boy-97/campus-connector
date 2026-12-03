@@ -1,13 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { collection, getDocs, query, where, getCountFromServer, orderBy, limit } from 'firebase/firestore';
+import { collection, query, where, getCountFromServer } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { TrendingUp, Users, Heart, ShieldCheck, MessageCircle, Building2 } from 'lucide-react';
 
 async function getAnalytics() {
-  const now = new Date();
-  const lastWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-  const lastMonth = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-
   const [
     totalStudents,
     verifiedStudents,
@@ -16,8 +12,6 @@ async function getAnalytics() {
     totalColleges,
     totalMessages,
     totalReports,
-    studentsThisWeek,
-    matchesThisWeek,
   ] = await Promise.all([
     getCountFromServer(collection(db, 'students')),
     getCountFromServer(query(collection(db, 'students'), where('verification_status', '==', 'approved'))),
@@ -26,8 +20,6 @@ async function getAnalytics() {
     getCountFromServer(query(collection(db, 'colleges'), where('verified_status', '==', 'approved'))),
     getCountFromServer(collection(db, 'messages')),
     getCountFromServer(query(collection(db, 'reports'), where('status', '==', 'pending'))),
-    getCountFromServer(collection(db, 'students')), // Approximate
-    getCountFromServer(collection(db, 'matches')),   // Approximate
   ]);
 
   // Get gender distribution

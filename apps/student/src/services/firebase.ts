@@ -12,9 +12,17 @@ import { connectFunctionsEmulator, getFunctions } from 'firebase/functions';
 import { connectStorageEmulator, getStorage } from 'firebase/storage';
 import appletConfig from '../../../../firebase-applet-config.json';
 
+const isVercelStudentHost =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'campus-connector-student.vercel.app' ||
+    (window.location.hostname.startsWith('campus-connector-') &&
+      window.location.hostname.endsWith('.vercel.app')));
+
 const firebaseConfig = {
   apiKey: appletConfig.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '',
-  authDomain: 'campus-connector-student.vercel.app',
+  authDomain: isVercelStudentHost
+    ? 'campus-connector-student.vercel.app'
+    : appletConfig.authDomain || import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
   projectId: appletConfig.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
   storageBucket: appletConfig.storageBucket || import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
   messagingSenderId:

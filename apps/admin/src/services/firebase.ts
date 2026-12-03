@@ -8,7 +8,6 @@ import {
   getDocFromServer,
   type Firestore,
 } from 'firebase/firestore';
-import { getFunctions, httpsCallable, connectFunctionsEmulator } from 'firebase/functions';
 import { getStorage, connectStorageEmulator } from 'firebase/storage';
 import appletConfig from '../../../../firebase-applet-config.json';
 
@@ -40,7 +39,6 @@ function createFirestore(): Firestore {
 
 export const auth = getAuth(app);
 export const db = createFirestore();
-export const functions = getFunctions(app, 'asia-south1');
 export const storage = getStorage(app);
 
 const isEmulator =
@@ -49,7 +47,6 @@ const isEmulator =
 if (isEmulator) {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
   connectFirestoreEmulator(db, '127.0.0.1', 8080);
-  connectFunctionsEmulator(functions, '127.0.0.1', 5001);
   connectStorageEmulator(storage, '127.0.0.1', 9199);
 }
 
@@ -63,9 +60,5 @@ async function testConnection() {
   }
 }
 void testConnection();
-
-export const reviewVerificationFn = httpsCallable(functions, 'reviewVerificationPhoto');
-export const createCollegeFn = httpsCallable(functions, 'createCollege');
-export const approveCollegeFn = httpsCallable(functions, 'approveCollege');
 
 export default app;

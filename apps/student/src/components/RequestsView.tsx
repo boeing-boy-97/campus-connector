@@ -38,13 +38,13 @@ interface RequestsViewProps {
 export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewProps) {
   const [incomingRequests, setIncomingRequests] = useState<RequestWithProfile[]>([]);
   const [sentRequests, setSentRequests] = useState<RequestWithProfile[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'incoming' | 'sent'>('incoming');
   const [handlingId, setHandlingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
+  const loading = loadedUserId !== currentUserId;
 
   useEffect(() => {
-    setLoading(true);
-
     const incomingQuery = query(
       collection(db, 'connect_requests'),
       where('to_id', '==', currentUserId)
@@ -72,10 +72,10 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
           })
         );
         setIncomingRequests(requests);
-        setLoading(false);
+        setLoadedUserId(currentUserId);
       },
       (error) => {
-        setLoading(false);
+        setLoadedUserId(currentUserId);
         handleFirestoreError(error, OperationType.LIST, 'connect_requests');
       }
     );
@@ -122,24 +122,28 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
   const handleAccept = useCallback(
     async (reqItem: RequestWithProfile) => {
       setHandlingId(reqItem.id);
+      setActionError('');
       const matchId = `match_${[reqItem.from_id, reqItem.to_id].sort().join('_')}`;
       const notifId = `notif_${reqItem.from_id}_${Date.now()}`;
 
       try {
+        const existingMatchSnap = await getDoc(doc(db, 'matches', matchId)).catch(() => null);
         const batch = writeBatch(db);
         batch.update(doc(db, 'connect_requests', reqItem.id), {
           status: 'accepted',
           updated_at: serverTimestamp(),
         });
-        batch.set(doc(db, 'matches', matchId), {
-          student_a_id: reqItem.from_id,
-          student_b_id: reqItem.to_id,
-          college_id: reqItem.college_id || 'campus_default',
-          match_type: reqItem.match_type || 'friendship',
-          status: 'active',
-          matched_at: serverTimestamp(),
-          updated_at: serverTimestamp(),
-        });
+        if (!existingMatchSnap?.exists()) {
+          batch.set(doc(db, 'matches', matchId), {
+            student_a_id: reqItem.from_id,
+            student_b_id: reqItem.to_id,
+            college_id: reqItem.college_id || 'campus_default',
+            match_type: reqItem.match_type || 'friendship',
+            status: 'active',
+            matched_at: serverTimestamp(),
+            updated_at: serverTimestamp(),
+          });
+        }
         batch.set(doc(db, 'notifications', notifId), {
           user_id: reqItem.from_id,
           type: 'new_match',
@@ -157,6 +161,7 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
         onRequestHandled?.();
       } catch (e) {
         console.error('Failed to accept request:', e);
+        setActionError('Could not accept request. Please try again.');
       } finally {
         setHandlingId(null);
       }
@@ -166,6 +171,7 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
 
   const handleDecline = useCallback(async (requestId: string) => {
     setHandlingId(requestId);
+    setActionError('');
     try {
       try {
         await updateDoc(doc(db, 'connect_requests', requestId), {
@@ -177,6 +183,7 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
       }
     } catch (e) {
       console.error('Failed to decline request:', e);
+      setActionError('Could not decline request. Please try again.');
     } finally {
       setHandlingId(null);
     }
@@ -193,6 +200,12 @@ export function RequestsView({ currentUserId, onRequestHandled }: RequestsViewPr
           <p>Review incoming requests and track your sent requests.</p>
         </div>
       </div>
+
+      {actionError && (
+        <p className="form-error-text" role="alert" style={{ marginBottom: 12 }}>
+          {actionError}
+        </p>
+      )}
 
       <div className="requests-tabs">
         <button
