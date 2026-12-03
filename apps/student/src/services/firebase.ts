@@ -5,20 +5,22 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
+  type Firestore,
 } from 'firebase/firestore';
 import { connectFunctionsEmulator, getFunctions } from 'firebase/functions';
 import { connectStorageEmulator, getStorage } from 'firebase/storage';
 import appletConfig from '../../../../firebase-applet-config.json';
 
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || appletConfig.apiKey || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId || '',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket || '',
+  apiKey: appletConfig.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '',
+  authDomain: appletConfig.authDomain || import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: appletConfig.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: appletConfig.storageBucket || import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
   messagingSenderId:
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId || '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || appletConfig.appId || '',
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || appletConfig.measurementId || '',
+    appletConfig.messagingSenderId || import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: appletConfig.appId || import.meta.env.VITE_FIREBASE_APP_ID || '',
+  measurementId: appletConfig.measurementId || import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || '',
 };
 
 const requiredKeys = [
@@ -35,24 +37,33 @@ export const firebaseConfigError: string | null = missingKeys.length
   : null;
 
 const app = initializeApp(firebaseConfig);
+const databaseId = appletConfig.firestoreDatabaseId || undefined;
+
+function createFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      { experimentalForceLongPolling: true },
+      databaseId
+    );
+  } catch {
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
+}
 
 export const auth = getAuth(app);
-export const db = appletConfig.firestoreDatabaseId
-  ? getFirestore(app, appletConfig.firestoreDatabaseId)
-  : getFirestore(app);
+export const db = createFirestore();
 export const functions = getFunctions(app, 'asia-south1');
 export const storage = getStorage(app);
 
-export const isEmulator = import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true';
-const customApiUrl = import.meta.env.VITE_API_URL;
+export const isEmulator =
+  !appletConfig.projectId && import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true';
 
 if (isEmulator) {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
   connectFirestoreEmulator(db, '127.0.0.1', 8080);
   connectFunctionsEmulator(functions, '127.0.0.1', 5001);
   connectStorageEmulator(storage, '127.0.0.1', 9199);
-} else if (customApiUrl) {
-  functions.customDomain = customApiUrl.replace(/\/$/, '');
 }
 
 async function testConnection() {
